@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI, Type } from "@google/genai";
 import { ExceptionResolution } from "@/types/workflow";
+import { getOpenAIClient, safeParseJson } from "@/lib/openai";
 
 function buildOfflineFallback(
   issueDescription: string,
@@ -64,14 +64,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        buildOfflineFallback(issueDescription, body.frameModel)
-      );
+    const client = getOpenAIClient();
+    if (!client) {
+      return NextResponse.json({
+        ...buildOfflineFallback(issueDescription, body.frameModel),
+        fallback: true,
+      });
     }
-
-    const ai = new GoogleGenAI({ apiKey });
 
     const prompt = `You are Lenskart FloorOS, an industrial optical assembly and retail store exception solver.
 Context:
@@ -82,54 +81,36 @@ Context:
 - Rx Data: ${JSON.stringify(body.rx ?? {})}
 - Staff Reported Issue: "${issueDescription}"
 
-Provide a concise, deterministic, physical recovery plan in strict JSON. Keep steps actionable (2-3 short steps). Set routeToRedBin=true only if the frame/lens is physically damaged, wrong Rx, or unsafe to continue.`;
+Return ONLY strict JSON with this exact shape:
+{
+  "severity": "LOW" | "HIGH" | "STOP_LINE",
+  "actionTitle": string,
+  "steps": string[] (2-3 short actionable physical recovery steps),
+  "routeToRedBin": boolean (true only if damaged, wrong Rx, or unsafe),
+  "supervisorNote": string
+}`;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            severity: {
-              type: Type.STRING,
-              enum: ["LOW", "HIGH", "STOP_LINE"],
-            },
-            actionTitle: { type: Type.STRING },
-            steps: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            routeToRedBin: { type: Type.BOOLEAN },
-            supervisorNote: { type: Type.STRING },
-          },
-          required: [
-            "severity",
-            "actionTitle",
-            "steps",
-            "routeToRedBin",
-            "supervisorNote",
-          ],
-        },
+    const completion = await client.chat.completions.create(
+      {
+        model: "gpt-4o-mini",
+        response_format: { type: "json_object" },
+        messages: [{ role: "user", content: prompt }],
+        max_tokens: 350,
       },
-    });
+      { timeout: 10000 }
+    );
 
-    const raw = response.text;
-    if (!raw) {
-      return NextResponse.json(
-        buildOfflineFallback(issueDescription, body.frameModel)
-      );
-    }
-
-    const parsed = JSON.parse(raw) as ExceptionResolution;
+    const raw = completion.choices[0]?.message?.content;
+    const fallback = buildOfflineFallback(issueDescription, body.frameModel);
+    const parsed = safeParseJson<ExceptionResolution>(raw, fallback);
     return NextResponse.json(parsed);
   } catch {
-    return NextResponse.json(
-      buildOfflineFallback(
+    return NextResponse.json({
+      ...buildOfflineFallback(
         body.issueDescription ?? "Unplanned floor exception",
         body.frameModel
-      )
-    );
+      ),
+      fallback: true,
+    });
   }
 }

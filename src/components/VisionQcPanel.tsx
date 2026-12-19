@@ -140,7 +140,7 @@ export function VisionQcPanel({
     } finally {
       setIsVerifying(false);
     }
-  }, [cameraReady, isVerifying, order.brand, order.frameType, order.orderId]);
+  }, [cameraReady, customPrompt, isVerifying, order.brand, order.frameType, order.orderId]);
 
   // Trigger capture when parent increments triggerSignal (e.g., voice "verify")
   const prevSignalRef = useRef(triggerSignal);

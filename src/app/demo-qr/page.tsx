@@ -82,7 +82,7 @@ export default function DemoQrPage() {
                 <div className="flex justify-between">
                   <span className="text-[#737373]">FRAME</span>
                   <span className="text-[#F5F5F5]">
-                    {order.brand} // {order.frameType}
+                    {order.brand} {"//"} {order.frameType}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -92,7 +92,7 @@ export default function DemoQrPage() {
                 <div className="flex justify-between">
                   <span className="text-[#737373]">MODE / BIN</span>
                   <span className="text-[#F5F5F5]">
-                    {(order.preferredMode ?? "factory").toUpperCase()} // {order.trayBin}
+                    {(order.preferredMode ?? "factory").toUpperCase()} {"//"} {order.trayBin}
                   </span>
                 </div>
                 <div className="flex justify-between">

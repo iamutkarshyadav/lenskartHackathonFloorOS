@@ -58,7 +58,7 @@ export const MOCK_WALKIN_TOKENS: CustomerToken[] = [
   {
     tokenId: "TKN-104",
     customerName: "AARAV SHARMA",
-    timestamp: new Date().toISOString(),
+    timestamp: "2026-12-19T05:30:00.000Z",
     lensType: "SINGLE VISION",
     source: "walk-in",
     status: "WAITING",
@@ -81,7 +81,7 @@ export const MOCK_WALKIN_TOKENS: CustomerToken[] = [
   {
     tokenId: "TKN-108",
     customerName: "PRIYA NAIR",
-    timestamp: new Date().toISOString(),
+    timestamp: "2026-12-19T05:45:00.000Z",
     lensType: "PROGRESSIVE",
     source: "walk-in",
     status: "WAITING",

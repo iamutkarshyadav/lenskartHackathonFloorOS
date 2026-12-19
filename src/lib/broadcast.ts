@@ -12,6 +12,7 @@ import {
   SopDefinition,
   SopOverrideEvent,
   StationEvent,
+  StationHealthPayload,
   SupervisorNextStepPayload,
   TrackedOrderRecord,
 } from "@/types/workflow";
@@ -28,6 +29,7 @@ export const OVERRIDE_REQUESTS_STORAGE_KEY = "lenskart-floor-os:override-request
 export const ACTIVE_ORDER_STATE_KEY = "lenskart-floor-os:active-order-state";
 export const TRACKED_ORDERS_STORAGE_KEY = "lenskart-floor-os:tracked-orders";
 export const SIGNOFF_REQUESTS_STORAGE_KEY = "lenskart-floor-os:signoff-requests";
+export const STATIONS_STORAGE_KEY = "lenskart-floor-os:stations";
 export const STATION_ID = "BHIWADI-STN-04";
 
 export type FloorOsMessage =
@@ -54,6 +56,7 @@ export type FloorOsMessage =
       type: "STEP_SIGNOFF_GRANTED";
       payload: { requestId: string; orderId: string; stepId: string; approvedBy: string };
     }
+  | { type: "STATION_HEARTBEAT"; payload: StationHealthPayload }
   | RxHandoffEvent
   | SopOverrideEvent
   | ReworkApprovalEvent;
@@ -85,7 +88,48 @@ export function appendStoredEvent(event: StationEvent): StationEvent[] {
   } catch {
     // Ignore storage quota errors
   }
+  fetch("/api/db/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event }),
+  }).catch(() => {});
   return next;
+}
+
+export async function hydrateEventsFromDb(): Promise<StationEvent[]> {
+  const local = readStoredEvents();
+  if (typeof window === "undefined") return local;
+  try {
+    const res = await fetch("/api/db/events", { cache: "no-store" });
+    if (!res.ok) return local;
+    const data = (await res.json()) as {
+      storage?: string;
+      events?: StationEvent[];
+    };
+    if (data.storage !== "dynamodb" || !Array.isArray(data.events)) {
+      return local;
+    }
+    const byId = new Map<string, StationEvent>();
+    for (const ev of local) {
+      if (ev?.id) byId.set(ev.id, ev);
+    }
+    for (const remote of data.events) {
+      if (remote?.id && !byId.has(remote.id)) {
+        byId.set(remote.id, remote);
+      }
+    }
+    const merged = Array.from(byId.values())
+      .sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""))
+      .slice(0, 150);
+    try {
+      window.localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota errors
+    }
+    return merged;
+  } catch {
+    return local;
+  }
 }
 
 export function readStoredAlerts(): ActiveAlert[] {
@@ -319,6 +363,11 @@ export function upsertTrackedOrder(
   } catch {
     // Ignore
   }
+  fetch("/api/db/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ orderRecord: record }),
+  }).catch(() => {});
   return next;
 }
 
@@ -367,13 +416,46 @@ export function removeStoredSignoffRequest(
   return next;
 }
 
+export function readStationStates(): Record<string, StationHealthPayload> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(STATIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, StationHealthPayload>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function upsertStationState(
+  payload: StationHealthPayload
+): Record<string, StationHealthPayload> {
+  const current = readStationStates();
+  const next = { ...current, [payload.stationId]: payload };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(STATIONS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore
+    }
+  }
+  return next;
+}
+
 export function clearAllStoredTelemetry(): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.removeItem(EVENTS_STORAGE_KEY);
     window.localStorage.removeItem(ALERTS_STORAGE_KEY);
     window.localStorage.removeItem(OVERRIDE_REQUESTS_STORAGE_KEY);
-    window.localStorage.setItem(SEEDED_STORAGE_KEY, "1");
+    window.localStorage.removeItem(SIGNOFF_REQUESTS_STORAGE_KEY);
+    window.localStorage.removeItem(TRACKED_ORDERS_STORAGE_KEY);
+    window.localStorage.removeItem(ACTIVE_ORDER_STATE_KEY);
+    window.localStorage.removeItem(STATIONS_STORAGE_KEY);
+    window.localStorage.removeItem(SEEDED_STORAGE_KEY);
   } catch {
     // Ignore
   }

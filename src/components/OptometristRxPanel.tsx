@@ -28,6 +28,39 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
 
   const [publishedBanner, setPublishedBanner] = useState<string | null>(null);
 
+  const applyPreset = (preset: "HIGH_MYOPIA" | "ASTIGMATISM" | "PROGRESSIVE") => {
+    if (preset === "HIGH_MYOPIA") {
+      setLensType("SINGLE VISION");
+      setLeftSph("-4.50");
+      setLeftCyl("-0.75");
+      setLeftAxis("175°");
+      setRightSph("-4.25");
+      setRightCyl("-0.50");
+      setRightAxis("180°");
+      setPd("63.5 mm");
+    } else if (preset === "ASTIGMATISM") {
+      setLensType("SINGLE VISION");
+      setLeftSph("-2.00");
+      setLeftCyl("-2.50");
+      setLeftAxis("170°");
+      setRightSph("-1.75");
+      setRightCyl("-2.25");
+      setRightAxis("10°");
+      setPd("64.0 mm");
+    } else {
+      setLensType("PROGRESSIVE");
+      setLeftSph("-1.50");
+      setLeftCyl("-0.50");
+      setLeftAxis("90°");
+      setLeftAdd("+2.00");
+      setRightSph("-1.25");
+      setRightCyl("-0.50");
+      setRightAxis("85°");
+      setRightAdd("+2.00");
+      setPd("65.0 mm");
+    }
+  };
+
   const handlePublish = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanToken = tokenId.trim().toUpperCase() || `TKN-${Math.floor(100 + Math.random() * 899)}`;
@@ -83,7 +116,36 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 p-5 flex flex-col justify-between gap-4 overflow-y-auto">
+      <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
+        {/* 1-Tap Demo Rx Presets */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-[#1F1F1F] bg-[#111111] px-3.5 py-2.5">
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#737373]">
+            QUICK RX PRESETS:
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => applyPreset("HIGH_MYOPIA")}
+              className="px-2.5 py-1.5 border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] font-mono text-[10px] uppercase text-[#F5F5F5] cursor-pointer"
+            >
+              HIGH MYOPIA (-4.50)
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset("ASTIGMATISM")}
+              className="px-2.5 py-1.5 border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] font-mono text-[10px] uppercase text-[#F5F5F5] cursor-pointer"
+            >
+              HIGH CYL (-2.50)
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset("PROGRESSIVE")}
+              className="px-2.5 py-1.5 border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] font-mono text-[10px] uppercase text-[#F5F5F5] cursor-pointer"
+            >
+              PROGRESSIVE (+2.00)
+            </button>
+          </div>
+        </div>
         {/* Patient & Lens Type Row */}
         <div className="grid grid-cols-3 border border-[#262626] bg-[#111111]">
           <div className="p-3 border-r border-[#262626]">
@@ -245,16 +307,16 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
       </div>
 
       {/* Bottom Publish Action */}
-      <div className="h-14 border-t border-[#262626] bg-[#111111] px-5 flex items-center justify-between">
-        <span className="font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
-          CHANNEL: LENSKART-FLOOR-OS
+      <div className="h-[72px] shrink-0 border-t border-[#1F1F1F] bg-[#111111] px-5 flex items-center justify-between">
+        <span className="font-mono text-[10px] uppercase tracking-[0.15em] text-[#737373]">
+          STEP 1 OF 3 {"//"} STORE HANDOFF
         </span>
         <button
           type="submit"
-          className="flex items-center gap-2 px-5 py-2 bg-[#00E676] text-[#0A0A0A] font-mono text-xs font-bold uppercase tracking-[0.15em] cursor-pointer hover:bg-[#00C864] transition-colors"
+          className="min-h-[46px] flex items-center gap-2 px-6 py-2.5 bg-[#00E676] text-[#0A0A0A] hover:bg-[#00C864] font-mono text-xs font-bold uppercase tracking-[0.15em] cursor-pointer transition-colors"
         >
           <Send className="w-3.5 h-3.5" />
-          <span>PUBLISH RX &amp; HANDOFF</span>
+          <span>PUBLISH RX TO STYLIST →</span>
         </button>
       </div>
     </form>

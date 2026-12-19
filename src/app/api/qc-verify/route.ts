@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI, Type } from "@google/genai";
+import { getOpenAIClient, safeParseJson } from "@/lib/openai";
+import { QcResult } from "@/types/workflow";
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,25 +18,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          error:
-            "GEMINI_API_KEY is not configured in .env.local. Use Shift+P or Shift+F fail-safe.",
-        },
-        { status: 500 }
-      );
+    const client = getOpenAIClient();
+    if (!client) {
+      return NextResponse.json({
+        passed: false,
+        confidence: 0.5,
+        detectedIssues: [
+          "OPENAI_API_KEY not configured — offline Vision QC fallback active.",
+        ],
+        nextInstruction:
+          "Use Shift+P (PASS) or Shift+F (FAIL) fail-safe to complete QC gate.",
+        fallback: true,
+      } satisfies QcResult & { fallback: boolean });
     }
 
-    const base64Data = body.imageBase64.includes(",")
-      ? body.imageBase64.split(",")[1]
-      : body.imageBase64;
-
-    const ai = new GoogleGenAI({ apiKey });
+    const dataUrl = body.imageBase64.startsWith("data:")
+      ? body.imageBase64
+      : `data:image/jpeg;base64,${body.imageBase64}`;
 
     const prompt = body.customPrompt?.trim()
-      ? `${body.customPrompt.trim()}\nOrder: ${body.orderId ?? "UNKNOWN"} (${body.frameType ?? "Eyeglasses"}).\nReturn strict JSON matching the schema.`
+      ? `${body.customPrompt.trim()}
+Order: ${body.orderId ?? "UNKNOWN"} (${body.frameType ?? "Eyeglasses"}).
+Respond ONLY with strict JSON: { "passed": boolean, "confidence": number (0..1), "detectedIssues": string[], "nextInstruction": string }.`
       : `You are an automated optical quality control vision system at a Lenskart eyewear assembly station.
 Inspect this frame image for Order ${body.orderId ?? "UNKNOWN"} (${body.frameType ?? "Eyeglasses"}).
 Check for:
@@ -43,57 +47,48 @@ Check for:
 2. Frame and temple alignment (symmetry, hinge closure).
 3. Visible surface defects (deep scratches, chips, smudges obscuring inspection).
 
-Return strict JSON matching the schema.`;
+Respond ONLY with strict JSON: { "passed": boolean, "confidence": number (0..1), "detectedIssues": string[], "nextInstruction": string }.`;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: "image/jpeg",
-                data: base64Data,
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            passed: { type: Type.BOOLEAN },
-            confidence: { type: Type.NUMBER },
-            detectedIssues: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            nextInstruction: { type: Type.STRING },
+    const completion = await client.chat.completions.create(
+      {
+        model: "gpt-4o-mini",
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: dataUrl } },
+            ],
           },
-          required: [
-            "passed",
-            "confidence",
-            "detectedIssues",
-            "nextInstruction",
-          ],
-        },
+        ],
+        max_tokens: 300,
       },
-    });
+      { timeout: 10000 }
+    );
 
-    const rawText = response.text;
+    const rawText = completion.choices[0]?.message?.content;
     if (!rawText) {
-      throw new Error("Empty response from Gemini Vision API");
+      throw new Error("Empty response from OpenAI Vision API");
     }
 
-    const parsed = JSON.parse(rawText);
+    const fallback: QcResult = {
+      passed: false,
+      confidence: 0.5,
+      detectedIssues: ["Unable to parse Vision QC response"],
+      nextInstruction: "Re-capture frame or use Shift+P / Shift+F fail-safe.",
+    };
+
+    const parsed = safeParseJson<QcResult>(rawText, fallback);
     return NextResponse.json(parsed);
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Vision QC verification failed";
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({
+      passed: false,
+      confidence: 0.5,
+      detectedIssues: ["Vision QC request timed out or offline fallback triggered."],
+      nextInstruction:
+        "Re-capture frame or use Shift+P (PASS) / Shift+F (FAIL) fail-safe.",
+      fallback: true,
+    } satisfies QcResult & { fallback: boolean });
   }
 }

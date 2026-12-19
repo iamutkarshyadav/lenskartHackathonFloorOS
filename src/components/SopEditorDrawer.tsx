@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { X, Save, RotateCcw, Plus, Trash2 } from "lucide-react";
 import {
   CustomSopStepInput,
@@ -16,16 +16,14 @@ import {
 } from "@/lib/broadcast";
 
 interface SopEditorDrawerProps {
-  open: boolean;
   onClose: () => void;
 }
 
-export function SopEditorDrawer({ open, onClose }: SopEditorDrawerProps) {
+export function SopEditorDrawer({ onClose }: SopEditorDrawerProps) {
   const editableSteps = getAllEditableSopSteps();
-  const [config, setConfig] = useState<DynamicSopConfig>({
-    overrides: {},
-    customSteps: [],
-  });
+  const [config, setConfig] = useState<DynamicSopConfig>(() =>
+    readStoredSopConfig()
+  );
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   // New Custom Step Form
@@ -34,15 +32,6 @@ export function SopEditorDrawer({ open, onClose }: SopEditorDrawerProps) {
   const [newInstruction, setNewInstruction] = useState("");
   const [newPart, setNewPart] = useState<TargetPart>("all");
   const [newSec, setNewSec] = useState(15);
-
-  useEffect(() => {
-    if (open) {
-      setConfig(readStoredSopConfig());
-      setSavedNotice(null);
-    }
-  }, [open]);
-
-  if (!open) return null;
 
   const updateOverrideField = (
     stepId: string,
@@ -203,7 +192,7 @@ export function SopEditorDrawer({ open, onClose }: SopEditorDrawerProps) {
                 >
                   <div className="min-w-0">
                     <div className="font-mono text-[11px] font-bold text-[#00E676] uppercase">
-                      {c.mode.toUpperCase()} // {c.title} ({c.targetSec}s)
+                      {c.mode.toUpperCase()} {"//"} {c.title} ({c.targetSec}s)
                     </div>
                     <div className="font-mono text-[10px] text-[#737373] truncate">
                       {c.instructionTemplate}
@@ -243,7 +232,7 @@ export function SopEditorDrawer({ open, onClose }: SopEditorDrawerProps) {
                 >
                   <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.15em]">
                     <span className="text-[#00E676] font-bold">
-                      {group} // {step.code} — {step.title.toUpperCase()}
+                      {group} {"//"} {step.code} — {step.title.toUpperCase()}
                     </span>
                     <button
                       type="button"

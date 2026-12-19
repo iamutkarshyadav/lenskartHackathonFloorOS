@@ -128,12 +128,14 @@ export function QrIntake({
   };
 
   return (
-    <div className="w-full h-full cad-dot-grid flex flex-col justify-between select-none overflow-hidden">
+    <div className="w-full h-full cad-dot-grid flex flex-col justify-between select-none overflow-y-auto">
       {/* Header strip */}
       <div className="px-5 pt-4 flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
         <span className="flex items-center gap-2">
           <QrCode className="w-3.5 h-3.5 text-[#00E676]" />
-          TRAY_INTAKE // QR_OPTICAL_SCANNER
+          {showPickupQueue
+            ? "STORE_DISPENSER // PICKUP & HANDOVER QUEUE"
+            : "TRAY_INTAKE // QR_OPTICAL_SCANNER"}
         </span>
         <Link
           href="/demo-qr"
@@ -146,9 +148,42 @@ export function QrIntake({
         </Link>
       </div>
 
+      {/* Ready For Pickup Queue (Prominent at top in Store Dispenser Mode) */}
+      {showPickupQueue && (
+        <div className="mx-5 mt-3 border border-[#00E676] bg-[#111111] px-4 py-3 shrink-0">
+          <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.15em] text-[#00E676] mb-2">
+            <span>READY FOR PICKUP // DISPATCHED FROM FACTORY</span>
+            <span>{readyForPickupOrders.length} READY</span>
+          </div>
+          {readyForPickupOrders.length === 0 ? (
+            <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-[#737373] py-2">
+              NO FACTORY-DISPATCHED UNITS YET — COMPLETE A FACTORY ORDER OR LOAD A MOCK TRAY BELOW.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {readyForPickupOrders.slice(0, 6).map((order) => (
+                <button
+                  key={order.orderId}
+                  type="button"
+                  onClick={() => onOrderScanned(order)}
+                  className="border border-[#00E676] bg-[#0A0A0A] hover:bg-[#00E676] hover:text-[#0A0A0A] text-[#F5F5F5] p-3 text-left cursor-pointer transition-colors"
+                >
+                  <div className="font-mono text-xs font-bold tabular-nums">
+                    {order.orderId}
+                  </div>
+                  <div className="font-mono text-[9px] uppercase truncate">
+                    {order.brand} • {order.dispatchBin.code}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Scanner Viewport */}
       <div className="flex-1 flex flex-col items-center justify-center px-6 py-3 gap-3 min-h-0">
-        <div className="relative w-full max-w-[300px] aspect-square border border-[#262626] bg-[#111111] flex flex-col items-center justify-center overflow-hidden">
+        <div className="relative w-full max-w-[260px] lg:max-w-[290px] aspect-square border border-[#262626] bg-[#111111] flex flex-col items-center justify-center overflow-hidden">
           {/* Corner Brackets */}
           <div className="pointer-events-none absolute top-2 left-2 w-4 h-4 border-t-2 border-l-2 border-[#00E676]" />
           <div className="pointer-events-none absolute top-2 right-2 w-4 h-4 border-t-2 border-r-2 border-[#00E676]" />
@@ -211,13 +246,13 @@ export function QrIntake({
             }}
             placeholder="MANUAL ORDER ID (E.G. LK-8842)"
             aria-label="Manual Order ID"
-            className="flex-1 bg-transparent px-3 py-2 font-mono text-xs uppercase text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
+            className="flex-1 min-h-[44px] bg-transparent px-3.5 py-2.5 font-mono text-xs uppercase text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
           />
           <button
             type="submit"
-            className="px-4 py-2 border-l border-[#262626] bg-[#0A0A0A] font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#00E676] hover:text-[#0A0A0A] transition-colors cursor-pointer"
+            className="min-h-[44px] px-4 py-2.5 border-l border-[#262626] bg-[#0A0A0A] font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#00E676] hover:text-[#0A0A0A] transition-colors cursor-pointer"
           >
-            LOAD [ENTER]
+            LOAD
           </button>
         </form>
         {manualError && (
@@ -227,46 +262,19 @@ export function QrIntake({
         )}
       </div>
 
-      {/* Ready For Pickup Queue (Factory -> Store Dispenser Handoff) */}
-      {showPickupQueue && readyForPickupOrders.length > 0 && (
-        <div className="border-t border-[#00E676] bg-[#111111] px-4 py-3 shrink-0">
-          <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.15em] text-[#00E676] mb-2">
-            <span>READY FOR PICKUP // DISPATCHED FROM FACTORY</span>
-            <span>{readyForPickupOrders.length} READY</span>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            {readyForPickupOrders.slice(0, 3).map((order) => (
-              <button
-                key={order.orderId}
-                type="button"
-                onClick={() => onOrderScanned(order)}
-                className="border border-[#00E676] bg-[#0A0A0A] hover:bg-[#00E676] hover:text-[#0A0A0A] text-[#F5F5F5] p-2 text-left cursor-pointer transition-colors"
-              >
-                <div className="font-mono text-xs font-bold tabular-nums">
-                  {order.orderId}
-                </div>
-                <div className="font-mono text-[9px] uppercase truncate">
-                  {order.brand} • {order.dispatchBin.code}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Simulate Scan Dock (6 orders, hotkeys 1-6) */}
       <div className="border-t border-[#262626] bg-[#111111] p-4 shrink-0">
         <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373] mb-2.5">
           <span>SIMULATE SCAN // CLICK OR PRESS KEYS [1–6]</span>
           <span>6 MOCK TRAYS</span>
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           {MOCK_ORDERS.map((order, idx) => (
             <button
               key={order.orderId}
               type="button"
               onClick={() => onOrderScanned(order)}
-              className="border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] p-2.5 text-left transition-colors cursor-pointer group"
+              className="border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] p-3 text-left transition-colors cursor-pointer group"
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="font-mono text-xs font-bold text-[#F5F5F5] group-hover:text-[#00E676] tabular-nums">
@@ -287,7 +295,7 @@ export function QrIntake({
                 {order.brand} • {order.frameType}
               </div>
               <div className="font-mono text-[9px] uppercase tracking-[0.1em] text-[#525252] truncate mt-0.5">
-                {order.rxType ?? "RX"} // {(order.preferredMode ?? "factory").toUpperCase()}
+                {order.rxType ?? "RX"} {"//"} {(order.preferredMode ?? "factory").toUpperCase()}
               </div>
             </button>
           ))}

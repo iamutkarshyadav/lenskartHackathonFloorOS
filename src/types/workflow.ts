@@ -328,6 +328,30 @@ export interface SignoffRequestPayload {
   timestamp: string;
 }
 
+export const STATION_IDS = [
+  "BHIWADI-STN-01",
+  "BHIWADI-STN-04",
+  "BHIWADI-STN-07",
+  "STORE-BLR-12",
+] as const;
+
+export type StationId = (typeof STATION_IDS)[number];
+
+export type StationStatus =
+  | "ACTIVE"
+  | "BLOCKED"
+  | "AWAITING_SIGNOFF"
+  | "IDLE";
+
+export interface StationHealthPayload {
+  stationId: string;
+  status: StationStatus;
+  orderId?: string;
+  stepTitle?: string;
+  mode: WorkflowMode;
+  updatedAt: string;
+}
+
 export interface ReworkApprovalEvent {
   type: "REWORK_APPROVED";
   payload: {

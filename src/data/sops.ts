@@ -269,7 +269,40 @@ export function getAllSops(): SopDefinition[] {
   }
 }
 
-export function saveSop(sop: SopDefinition): SopDefinition[] {
+export async function hydrateSopsFromDb(): Promise<SopDefinition[]> {
+  const local = getAllSops();
+  if (typeof window === "undefined") return local;
+  try {
+    const res = await fetch("/api/db/sops", { cache: "no-store" });
+    if (!res.ok) return local;
+    const data = (await res.json()) as {
+      storage?: string;
+      sops?: SopDefinition[];
+    };
+    if (data.storage !== "dynamodb" || !Array.isArray(data.sops) || data.sops.length === 0) {
+      return local;
+    }
+    const byId = new Map<string, SopDefinition>();
+    for (const s of local) byId.set(s.id, s);
+    for (const remote of data.sops) {
+      if (remote?.id) byId.set(remote.id, remote);
+    }
+    const merged = Array.from(byId.values());
+    try {
+      window.localStorage.setItem(SOPS_STORAGE_KEY, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota errors
+    }
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+export function saveSop(sop: SopDefinition): {
+  sops: SopDefinition[];
+  persisted: boolean;
+} {
   const all = getAllSops();
   const exists = all.some((s) => s.id === sop.id);
   let next = exists ? all.map((s) => (s.id === sop.id ? sop : s)) : [sop, ...all];
@@ -278,14 +311,21 @@ export function saveSop(sop: SopDefinition): SopDefinition[] {
       s.category === sop.category ? { ...s, isActive: s.id === sop.id } : s
     );
   }
+  let persisted = true;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(SOPS_STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // Ignore quota errors
+      persisted = false;
     }
+    // Non-blocking write-through to DynamoDB API when configured
+    fetch("/api/db/sops", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sop }),
+    }).catch(() => {});
   }
-  return next;
+  return { sops: next, persisted };
 }
 
 export function deleteSop(sopId: string): SopDefinition[] {
@@ -616,36 +656,6 @@ export function getEffectiveSopNodes(
     }
     return n;
   });
-}
-
-export function getEffectiveSopSteps(
-  mode: WorkflowMode,
-  order: OrderPayload | null,
-  storeRole: StoreRole = "dispenser",
-  sopConfig: DynamicSopConfig = { overrides: {}, customSteps: [] }
-): SopStep[] {
-  return getEffectiveSopNodes(mode, order, storeRole, sopConfig).map(
-    (n, idx) => ({
-      id: n.stepId,
-      code: `STEP ${String(idx + 1).padStart(2, "0")}`,
-      title: n.title,
-      instructionTemplate: n.instruction,
-      subNote: n.subNote,
-      targetPart: n.targetPart,
-      toleranceSpec: n.thresholdRule?.enabled
-        ? `${n.thresholdRule.metricName.toUpperCase()}: ${
-            n.thresholdRule.minValid ?? "-∞"
-          }–${n.thresholdRule.maxValid ?? "∞"} ${n.thresholdRule.unit}`
-        : `PART: ${n.targetPart.toUpperCase()} // TOL: ±0.1MM`,
-      verification: n.hardware.cameraAccess
-        ? "camera"
-        : n.hardware.voiceEnabled
-        ? "voice"
-        : "manual",
-      targetSec: n.targetSec,
-      riskFlag: n.riskFlag,
-    })
-  );
 }
 
 /**

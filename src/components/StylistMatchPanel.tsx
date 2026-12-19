@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { MapPin, CheckSquare } from "lucide-react";
 import { CustomerToken, OrderPayload } from "@/types/workflow";
 import {
@@ -26,6 +26,12 @@ export function StylistMatchPanel({
   const [selectedFrameId, setSelectedFrameId] = useState<string>(
     STORE_FRAME_CATALOG[0].frameId
   );
+
+  useEffect(() => {
+    if (!activeToken && tokens.length > 0) {
+      onSelectToken(tokens[0]);
+    }
+  }, [activeToken, onSelectToken, tokens]);
 
   const selectedFrame =
     STORE_FRAME_CATALOG.find((f) => f.frameId === selectedFrameId) ??
@@ -101,7 +107,7 @@ export function StylistMatchPanel({
         )}
 
         {/* Shelf Locator & Compatibility Cards */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {STORE_FRAME_CATALOG.map((frame) => {
             const compat = activeToken
               ? evaluateRxCompatibility(activeToken, frame)
@@ -113,31 +119,42 @@ export function StylistMatchPanel({
                 key={frame.frameId}
                 type="button"
                 onClick={() => setSelectedFrameId(frame.frameId)}
-                className={`border p-3.5 text-left cursor-pointer transition-colors ${
+                className={`border p-4 text-left cursor-pointer transition-colors ${
                   isPicked
                     ? "border-[#00E676] bg-[#161616]"
-                    : "border-[#262626] bg-[#111111] hover:border-[#737373]"
+                    : "border-[#1F1F1F] bg-[#111111] hover:border-[#52525B]"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[11px] font-bold text-[#00E676] tracking-[0.12em]">
                     {frame.rackLocation}
                   </span>
-                  <span className="font-mono text-[10px] text-[#737373] tabular-nums">
-                    ₹{frame.priceInr}
+                  <span
+                    className={`px-1.5 py-0.5 border font-mono text-[9px] font-bold uppercase ${
+                      compat.compatible
+                        ? "border-[#00E676]/60 text-[#00E676]"
+                        : "border-[#FF3B30]/70 text-[#FF3B30]"
+                    }`}
+                  >
+                    {compat.compatible ? "✓ RX-SAFE" : "✕ INCOMPATIBLE"}
                   </span>
                 </div>
 
-                <div className="font-sans text-sm font-bold text-[#F5F5F5] mt-1">
-                  {frame.brand} — {frame.model}
+                <div className="flex items-baseline justify-between gap-2 mt-1.5">
+                  <div className="font-sans text-sm font-bold text-[#F5F5F5]">
+                    {frame.brand} — {frame.model}
+                  </div>
+                  <span className="font-mono text-[11px] text-[#A1A1AA] tabular-nums shrink-0">
+                    ₹{frame.priceInr}
+                  </span>
                 </div>
-                <div className="font-mono text-[10px] uppercase text-[#737373]">
+                <div className="font-mono text-[10px] uppercase text-[#737373] mt-0.5">
                   {frame.frameType} • {frame.color}
                 </div>
 
                 <div
-                  className={`mt-2.5 pt-2 border-t border-[#262626] font-mono text-[10px] uppercase tracking-[0.08em] ${
-                    compat.compatible ? "text-[#00E676]" : "text-[#FF3B30]"
+                  className={`mt-2.5 pt-2 border-t border-[#1F1F1F] font-mono text-[10px] uppercase tracking-[0.06em] ${
+                    compat.compatible ? "text-[#A1A1AA]" : "text-[#FF3B30]"
                   }`}
                 >
                   {compat.note}
@@ -149,9 +166,9 @@ export function StylistMatchPanel({
       </div>
 
       {/* Bottom Lock Frame Dock */}
-      <div className="h-14 border-t border-[#262626] bg-[#111111] px-5 flex items-center justify-between">
-        <span className="font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373] truncate">
-          SELECTED: {selectedFrame.rackLocation} // {selectedFrame.model}
+      <div className="h-[72px] shrink-0 border-t border-[#1F1F1F] bg-[#111111] px-5 flex items-center justify-between gap-3">
+        <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#A1A1AA] truncate">
+          {selectedFrame.rackLocation} {"//"} {selectedFrame.model}
         </span>
         <button
           type="button"
@@ -159,10 +176,10 @@ export function StylistMatchPanel({
           onClick={() => {
             if (activeToken) onLockFrameToOrder(activeToken, selectedFrame);
           }}
-          className="flex items-center gap-2 px-5 py-2 bg-[#00E676] text-[#0A0A0A] disabled:opacity-30 font-mono text-xs font-bold uppercase tracking-[0.15em] cursor-pointer hover:bg-[#00C864] transition-colors"
+          className="min-h-[46px] flex items-center gap-2 px-5 py-2.5 bg-[#00E676] text-[#0A0A0A] disabled:opacity-30 font-mono text-xs font-bold uppercase tracking-[0.14em] cursor-pointer hover:bg-[#00C864] transition-colors shrink-0"
         >
           <CheckSquare className="w-3.5 h-3.5" />
-          <span>LOCK FRAME TO ORDER</span>
+          <span>LOCK FRAME &amp; SEND TO DISPENSER →</span>
         </button>
       </div>
     </div>

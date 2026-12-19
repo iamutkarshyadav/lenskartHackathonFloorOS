@@ -46,12 +46,12 @@ interface UseVoiceCommandsOptions {
 
 function parseVoiceTrigger(transcript: string): VoiceAction | null {
   const normalized = transcript.toLowerCase().trim();
-  if (/\b(next|done)\b/.test(normalized)) return "next";
+  if (/\b(next|done|ho gaya|hogaya|aage)\b/.test(normalized)) return "next";
   if (/\b(verify|check)\b/.test(normalized)) return "verify";
-  if (/\b(defect|issue)\b/.test(normalized)) return "defect";
+  if (/\b(defect|issue|kharaab|kharab|galat)\b/.test(normalized)) return "defect";
   if (/\b(repeat)\b/.test(normalized)) return "repeat";
   if (/\b(back|undo)\b/.test(normalized)) return "back";
-  if (/\b(help|solve)\b/.test(normalized)) return "help";
+  if (/\b(help|solve|madad)\b/.test(normalized)) return "help";
   return null;
 }
 
@@ -81,15 +81,13 @@ export function useVoiceCommands({
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      setIsSupported(false);
       return;
     }
 
-    setIsSupported(true);
     const recognition = new SpeechRec();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-US";
+    recognition.lang = "en-IN";
 
     recognition.onresult = (event: SpeechRecognitionEventLike) => {
       let latest = "";
@@ -133,18 +131,22 @@ export function useVoiceCommands({
 
     recognitionRef.current = recognition;
 
-    if (autoStart) {
-      wantListeningRef.current = true;
-      try {
-        recognition.start();
-        setIsListening(true);
-      } catch {
-        wantListeningRef.current = false;
-        setIsListening(false);
+    const timer = window.setTimeout(() => {
+      setIsSupported(true);
+      if (autoStart) {
+        wantListeningRef.current = true;
+        try {
+          recognition.start();
+          setIsListening(true);
+        } catch {
+          wantListeningRef.current = false;
+          setIsListening(false);
+        }
       }
-    }
+    }, 0);
 
     return () => {
+      window.clearTimeout(timer);
       wantListeningRef.current = false;
       try {
         recognition.stop();

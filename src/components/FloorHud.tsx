@@ -17,6 +17,10 @@ import {
   Cpu,
   BookOpen,
   Gauge,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  X,
 } from "lucide-react";
 import {
   ActiveAlert,
@@ -28,11 +32,14 @@ import {
   OrderPayload,
   OverrideRequestPayload,
   QcResult,
+  STATION_IDS,
   SignoffRequestPayload,
   SopDefinition,
   SopStepNode,
   StationEvent,
   StationEventType,
+  StationHealthPayload,
+  StationStatus,
   StepStatusEntry,
   StoreRole,
   TrackedOrderRecord,
@@ -43,13 +50,13 @@ import {
   getActiveSopForMode,
   getAllSops,
   getEffectiveSopNodes,
+  hydrateSopsFromDb,
   interpolateOrderTemplate,
   saveSop,
 } from "@/data/sops";
 import {
   BROADCAST_CHANNEL_NAME,
   FloorOsMessage,
-  STATION_ID,
   appendReadyForPickupOrder,
   appendStoredAlert,
   appendStoredEvent,
@@ -57,13 +64,18 @@ import {
   appendStoredSignoffRequest,
   appendStoredToken,
   broadcastFloorMessage,
+  hydrateEventsFromDb,
   readReadyForPickupOrders,
   readStoredSopConfig,
   readStoredTokens,
+  readTrackedOrders,
   removeReadyForPickupOrder,
   saveActiveOrderState,
+  upsertStationState,
   upsertTrackedOrder,
 } from "@/lib/broadcast";
+import { playSfx } from "@/lib/audio";
+import { Locale, getHudCopy, getLocalizedStepText } from "@/data/i18n";
 import { MOCK_WALKIN_TOKENS, StoreFrameItem } from "@/data/storeCatalog";
 import { useVoiceCommands, VoiceAction } from "@/hooks/useVoiceCommands";
 import { GlassesSchematic } from "@/components/GlassesSchematic";
@@ -74,6 +86,10 @@ import {
   StylistMatchPanel,
   buildOrderFromStylistLock,
 } from "@/components/StylistMatchPanel";
+import {
+  UserBadgeControls,
+  useCurrentUser,
+} from "@/components/UserBadgeControls";
 
 const NOT_DONE_REASONS = [
   "MISSING PART",
@@ -88,6 +104,10 @@ type WalkInServiceType =
   | "WARRANTY CLAIM";
 
 export function FloorHud() {
+  const currentUser = useCurrentUser();
+  const [stationId, setStationId] = useState<string>("BHIWADI-STN-04");
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
+  const [locale, setLocale] = useState<Locale>("en");
   const [mode, setMode] = useState<WorkflowMode>("factory");
   const [storeRole, setStoreRole] = useState<StoreRole>("dispenser");
   const [activeOrder, setActiveOrder] = useState<OrderPayload | null>(null);
@@ -107,6 +127,8 @@ export function FloorHud() {
   >({});
   const stepStartTimeRef = useRef<number | null>(null);
   const orderStartTimeRef = useRef<number | null>(null);
+  const hidBufferRef = useRef<string>("");
+  const hidLastKeyTimeRef = useRef<number>(0);
 
   // Store Mode states
   const [stylistTokens, setStylistTokens] =
@@ -168,6 +190,26 @@ export function FloorHud() {
   const [aiResolution, setAiResolution] = useState<ExceptionResolution | null>(
     null
   );
+
+  // Context-Aware Floor Copilot Drawer States
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [rxExpanded, setRxExpanded] = useState(false);
+  const [copilotQuestion, setCopilotQuestion] = useState("");
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [copilotAnswer, setCopilotAnswer] = useState<{
+    summary: string;
+    bullets: string[];
+  } | null>(null);
+
+  // Pending Supervisor Acknowledgment state after NOT DONE
+  const [pendingAckOrder, setPendingAckOrder] = useState<{
+    orderId: string;
+    stepTitle: string;
+    reason: string;
+    acknowledged: boolean;
+    supervisorAction?: string;
+  } | null>(null);
 
   // Ad-Hoc Walk-In Creator Modal States
   const [walkInModalOpen, setWalkInModalOpen] = useState(false);
@@ -246,7 +288,7 @@ export function FloorHud() {
       const record: TrackedOrderRecord = {
         order,
         mode,
-        stationId: STATION_ID,
+        stationId,
         currentStepIndex: nextStepIdx,
         onHold: holdFlag,
         overallStatus,
@@ -261,7 +303,7 @@ export function FloorHud() {
       upsertTrackedOrder(record);
       broadcastFloorMessage({ type: "ORDER_TRACKING_SYNC", payload: record });
     },
-    [mode, stepNodes]
+    [mode, stationId, stepNodes]
   );
 
   const emitEvent = useCallback(
@@ -275,7 +317,7 @@ export function FloorHud() {
       const event: StationEvent = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         timestamp: new Date().toISOString(),
-        stationId: STATION_ID,
+        stationId,
         mode,
         orderId,
         stepId,
@@ -286,7 +328,7 @@ export function FloorHud() {
       appendStoredEvent(event);
       broadcastFloorMessage({ type: "STATION_EVENT", payload: event });
     },
-    [mode]
+    [mode, stationId]
   );
 
   const emitErrorPrevented = useCallback(
@@ -311,7 +353,7 @@ export function FloorHud() {
       const event: StationEvent = {
         id: `err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: nowIso,
-        stationId: STATION_ID,
+        stationId,
         mode,
         orderId,
         stepId,
@@ -325,7 +367,7 @@ export function FloorHud() {
       broadcastFloorMessage({ type: "STATION_EVENT", payload: event });
       broadcastFloorMessage({ type: "ERROR_PREVENTED", payload });
     },
-    [mode]
+    [mode, stationId]
   );
 
   // Refs for BroadcastChannel listener
@@ -334,6 +376,8 @@ export function FloorHud() {
   const stepNodesRef = useRef(stepNodes);
   const stepStatusesRef = useRef(stepStatuses);
   const syncOrderTrackingRef = useRef(syncOrderTracking);
+  const sfxEnabledRef = useRef(sfxEnabled);
+  const pendingAckOrderRef = useRef(pendingAckOrder);
 
   useEffect(() => {
     activeOrderRef.current = activeOrder;
@@ -341,16 +385,49 @@ export function FloorHud() {
     stepNodesRef.current = stepNodes;
     stepStatusesRef.current = stepStatuses;
     syncOrderTrackingRef.current = syncOrderTracking;
-  }, [activeOrder, stepIndex, stepNodes, stepStatuses, syncOrderTracking]);
+    sfxEnabledRef.current = sfxEnabled;
+    pendingAckOrderRef.current = pendingAckOrder;
+  }, [
+    activeOrder,
+    pendingAckOrder,
+    sfxEnabled,
+    stepIndex,
+    stepNodes,
+    stepStatuses,
+    syncOrderTracking,
+  ]);
 
   useEffect(() => {
-    setAllSops(getAllSops());
-    const storedTokens = readStoredTokens();
-    if (storedTokens.length > 0) {
-      setStylistTokens([...storedTokens, ...MOCK_WALKIN_TOKENS]);
-    }
-    setSopConfig(readStoredSopConfig());
-    setReadyForPickupOrders(readReadyForPickupOrders());
+    let active = true;
+    let pollInterval: number | null = null;
+
+    const hydrateTimer = window.setTimeout(() => {
+      setAllSops(getAllSops());
+      const storedTokens = readStoredTokens();
+      if (storedTokens.length > 0) {
+        setStylistTokens([...storedTokens, ...MOCK_WALKIN_TOKENS]);
+      }
+      setSopConfig(readStoredSopConfig());
+      setReadyForPickupOrders(readReadyForPickupOrders());
+
+      void hydrateSopsFromDb().then((merged) => {
+        if (active) setAllSops(merged);
+      });
+      void hydrateEventsFromDb();
+
+      fetch("/api/health", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((health: { storage?: string } | null) => {
+          if (!active || health?.storage !== "dynamodb") return;
+          pollInterval = window.setInterval(() => {
+            void hydrateSopsFromDb().then((merged) => {
+              if (active) setAllSops(merged);
+            });
+            void hydrateEventsFromDb();
+          }, 4000);
+        })
+        .catch(() => {});
+    }, 0);
 
     const channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
     channel.onmessage = (msg: MessageEvent<FloorOsMessage>) => {
@@ -365,16 +442,33 @@ export function FloorHud() {
       } else if (data.type === "SOP_OVERRIDE") {
         setSopConfig(data.payload);
       } else if (data.type === "SOP_PUBLISHED") {
-        const updated = saveSop(data.payload);
+        const { sops: updated } = saveSop(data.payload);
         setAllSops(updated);
+        setStepIndex((idx) =>
+          Math.min(idx, Math.max(0, data.payload.steps.length - 1))
+        );
         setSupervisorBanner(
           `NEW SOP ACTIVATED: ${data.payload.name.toUpperCase()} (${data.payload.standardCode})`
         );
       } else if (data.type === "REWORK_APPROVED") {
-        setIsQuarantined(false);
-        setSupervisorBanner(
-          `REWORK APPROVED // ORDER ${data.payload.orderId} RE-QUEUED BY SUPERVISOR`
-        );
+        if (pendingAckOrderRef.current?.orderId === data.payload.orderId) {
+          setPendingAckOrder((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  acknowledged: true,
+                  supervisorAction: "REWORK APPROVED",
+                }
+              : null
+          );
+          playSfx("chime", sfxEnabledRef.current);
+        }
+        if (activeOrderRef.current?.orderId === data.payload.orderId) {
+          setIsQuarantined(false);
+          setSupervisorBanner(
+            `REWORK APPROVED // ORDER ${data.payload.orderId} RE-QUEUED BY SUPERVISOR`
+          );
+        }
       } else if (data.type === "ORDER_DISPATCHED_TO_STORE") {
         setReadyForPickupOrders(readReadyForPickupOrders());
       } else if (data.type === "ORDER_ESCALATED") {
@@ -399,18 +493,49 @@ export function FloorHud() {
           return prev;
         });
       } else if (data.type === "OVERRIDE_GRANTED") {
+        const curOrder = activeOrderRef.current;
+        const curNode = stepNodesRef.current[stepIndexRef.current];
+        if (
+          curOrder?.orderId !== data.payload.orderId ||
+          curNode?.stepId !== data.payload.stepId
+        ) {
+          return;
+        }
         setOverridePending(false);
         setOverrideGrantedBy(data.payload.grantedBy);
         setMismatchLock(null);
         setPacketVerified(true);
         setAwbVerified(true);
+        playSfx("chime", sfxEnabledRef.current);
       } else if (data.type === "STEP_SIGNOFF_GRANTED") {
+        const curOrder = activeOrderRef.current;
+        const curNode = stepNodesRef.current[stepIndexRef.current];
+        if (
+          curOrder?.orderId !== data.payload.orderId ||
+          curNode?.stepId !== data.payload.stepId
+        ) {
+          return;
+        }
         setSignoffPending(false);
         setSignoffApprovedBy(data.payload.approvedBy);
+        playSfx("chime", sfxEnabledRef.current);
         setSupervisorBanner(
           `STEP SIGN-OFF APPROVED BY ${data.payload.approvedBy}`
         );
       } else if (data.type === "SUPERVISOR_NEXT_STEP") {
+        if (pendingAckOrderRef.current?.orderId === data.payload.orderId) {
+          setPendingAckOrder((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  acknowledged: true,
+                  supervisorAction: data.payload.action.replace(/_/g, " "),
+                }
+              : null
+          );
+          playSfx("chime", sfxEnabledRef.current);
+        }
+
         const curOrder = activeOrderRef.current;
         if (!curOrder || curOrder.orderId !== data.payload.orderId) return;
 
@@ -443,10 +568,30 @@ export function FloorHud() {
               "IN_PROGRESS",
               false
             );
+            setSupervisorBanner(
+              `SUPERVISOR APPROVED & ADVANCED ${curOrder.orderId}`
+            );
+          } else {
+            const updatedPickup = appendReadyForPickupOrder(curOrder);
+            setReadyForPickupOrders(updatedPickup);
+            broadcastFloorMessage({
+              type: "ORDER_DISPATCHED_TO_STORE",
+              payload: curOrder,
+            });
+            syncOrderTrackingRef.current(
+              curOrder,
+              updatedStatuses,
+              stepIndexRef.current,
+              "COMPLETED",
+              false
+            );
+            setActiveOrder(null);
+            setStepIndex(0);
+            setLastQcResult(null);
+            setSupervisorBanner(
+              `SUPERVISOR COMPLETED & DISPATCHED ${curOrder.orderId}`
+            );
           }
-          setSupervisorBanner(
-            `SUPERVISOR APPROVED & ADVANCED ${curOrder.orderId}`
-          );
         } else if (action === "SEND_BACK_TO_STEP" && targetStepId) {
           setOrderOnHold(false);
           setIsQuarantined(false);
@@ -509,17 +654,22 @@ export function FloorHud() {
     window.addEventListener("storage", onStorage);
 
     return () => {
+      active = false;
+      window.clearTimeout(hydrateTimer);
+      if (pollInterval !== null) {
+        window.clearInterval(pollInterval);
+      }
       channel.close();
       window.removeEventListener("storage", onStorage);
     };
   }, []);
 
-  // Sync active order state to Supervisor Control Tower
+  // Sync active order state + Station Heartbeat to Supervisor Control Tower
   useEffect(() => {
     const state = activeOrder
       ? {
           orderId: activeOrder.orderId,
-          stationId: STATION_ID,
+          stationId,
           priority: activeOrder.priority ?? ("STANDARD" as const),
           onHold: orderOnHold,
           stepTitle: currentNode?.title ?? "Standby",
@@ -527,7 +677,38 @@ export function FloorHud() {
       : null;
     saveActiveOrderState(state);
     broadcastFloorMessage({ type: "ACTIVE_ORDER_SYNC", payload: state });
-  }, [activeOrder, currentNode?.title, orderOnHold]);
+
+    const status: StationStatus =
+      isQuarantined || mismatchLock || thresholdBreach || orderOnHold
+        ? "BLOCKED"
+        : overridePending || signoffPending
+        ? "AWAITING_SIGNOFF"
+        : activeOrder
+        ? "ACTIVE"
+        : "IDLE";
+
+    const heartbeat: StationHealthPayload = {
+      stationId,
+      status,
+      orderId: activeOrder?.orderId,
+      stepTitle: currentNode?.title,
+      mode,
+      updatedAt: new Date().toISOString(),
+    };
+    upsertStationState(heartbeat);
+    broadcastFloorMessage({ type: "STATION_HEARTBEAT", payload: heartbeat });
+  }, [
+    activeOrder,
+    currentNode?.title,
+    isQuarantined,
+    mismatchLock,
+    mode,
+    orderOnHold,
+    overridePending,
+    signoffPending,
+    stationId,
+    thresholdBreach,
+  ]);
 
   const resetStepInterlocks = useCallback(() => {
     setPacketInput("");
@@ -554,10 +735,6 @@ export function FloorHud() {
     });
   }, []);
 
-  useEffect(() => {
-    resetStepInterlocks();
-  }, [currentNode?.stepId, activeOrder?.orderId, resetStepInterlocks]);
-
   const speakInstruction = useCallback((text: string) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     try {
@@ -578,6 +755,9 @@ export function FloorHud() {
         setMode(order.preferredMode);
         if (order.preferredMode === "store") {
           setStoreRole("dispenser");
+          setStationId("STORE-BLR-12");
+        } else if (stationId === "STORE-BLR-12") {
+          setStationId("BHIWADI-STN-04");
         }
       }
       const sopDef = getActiveSopForMode(targetMode, targetRole, allSops);
@@ -593,14 +773,31 @@ export function FloorHud() {
         initialStatuses[s.stepId] = { status: "PENDING" };
       });
 
+      // Guard: Resume at supervisor's chosen step if re-scanning an in-progress/reviewed order
+      const existingRecord = readTrackedOrders().find(
+        (r) => r.order.orderId === order.orderId && r.overallStatus !== "COMPLETED"
+      );
+      const resumeStepIdx = existingRecord
+        ? Math.min(existingRecord.currentStepIndex, Math.max(0, initialNodes.length - 1))
+        : 0;
+      const mergedStatuses = existingRecord
+        ? { ...initialStatuses, ...existingRecord.stepStatuses }
+        : initialStatuses;
+
+      setPendingAckOrder(null);
       setActiveOrder(order);
-      setStepIndex(0);
-      setStepStatuses(initialStatuses);
+      setStepIndex(resumeStepIdx);
+      setStepStatuses(mergedStatuses);
+      resetStepInterlocks();
       setIsQuarantined(false);
       setOrderOnHold(false);
       setNotDoneModalOpen(false);
       setLastQcResult(null);
-      setSupervisorBanner(null);
+      setSupervisorBanner(
+        existingRecord
+          ? `RESUMED ${order.orderId} AT STEP ${resumeStepIdx + 1}`
+          : null
+      );
       setWarrantyStatus(null);
       orderStartTimeRef.current = Date.now();
       emitEvent("ORDER_LOADED", order.orderId, "intake", "Tray QR Intake");
@@ -608,8 +805,8 @@ export function FloorHud() {
       const record: TrackedOrderRecord = {
         order,
         mode: targetMode,
-        stationId: STATION_ID,
-        currentStepIndex: 0,
+        stationId,
+        currentStepIndex: resumeStepIdx,
         onHold: false,
         overallStatus: "IN_PROGRESS",
         updatedAt: new Date().toISOString(),
@@ -618,12 +815,12 @@ export function FloorHud() {
           title: s.title,
           targetSec: s.targetSec,
         })),
-        stepStatuses: initialStatuses,
+        stepStatuses: mergedStatuses,
       };
       upsertTrackedOrder(record);
       broadcastFloorMessage({ type: "ORDER_TRACKING_SYNC", payload: record });
     },
-    [allSops, emitEvent, mode, sopConfig, storeRole]
+    [allSops, emitEvent, mode, resetStepInterlocks, sopConfig, stationId, storeRole]
   );
 
   const trayLocked = Boolean(activeOrder);
@@ -632,6 +829,13 @@ export function FloorHud() {
     (nextMode: WorkflowMode) => {
       if (trayLocked) return;
       setMode(nextMode);
+      setStationId((prev) =>
+        nextMode === "store"
+          ? "STORE-BLR-12"
+          : prev === "STORE-BLR-12"
+          ? "BHIWADI-STN-04"
+          : prev
+      );
       setActiveOrder(null);
       setStepIndex(0);
       setStepStatuses({});
@@ -700,7 +904,11 @@ export function FloorHud() {
       return false;
     }
 
-    if (currentNode.thresholdRule?.enabled && !thresholdVerified) {
+    if (
+      currentNode.thresholdRule?.enabled &&
+      !thresholdVerified &&
+      (currentNode.thresholdRule.strictCap || !thresholdBreach)
+    ) {
       return false;
     }
 
@@ -771,6 +979,7 @@ export function FloorHud() {
 
       if (belowMin || aboveMax) {
         setThresholdVerified(false);
+        playSfx("buzz", sfxEnabled);
         const limitText = belowMin
           ? `BELOW MIN ${minValid} ${unit}`
           : `EXCEEDED MAX ${maxValid} ${unit}`;
@@ -788,9 +997,10 @@ export function FloorHud() {
       } else {
         setThresholdBreach(null);
         setThresholdVerified(true);
+        playSfx("chirp", sfxEnabled);
       }
     },
-    [activeOrder, currentNode, emitErrorPrevented]
+    [activeOrder, currentNode, emitErrorPrevented, sfxEnabled]
   );
 
   const handleRequestBarcodeOverride = useCallback(() => {
@@ -800,14 +1010,15 @@ export function FloorHud() {
       orderId: activeOrder.orderId,
       stepId: currentNode.stepId,
       stepTitle: currentNode.title,
-      stationId: STATION_ID,
+      stationId,
       reason: "UNSCANNABLE_BARCODE",
       timestamp: new Date().toISOString(),
     };
     appendStoredOverrideRequest(req);
     broadcastFloorMessage({ type: "OVERRIDE_REQUESTED", payload: req });
     setOverridePending(true);
-  }, [activeOrder, currentNode]);
+    playSfx("alert", sfxEnabled);
+  }, [activeOrder, currentNode, sfxEnabled, stationId]);
 
   const handleRequestStepSignoff = useCallback(() => {
     if (!activeOrder || !currentNode) return;
@@ -816,13 +1027,14 @@ export function FloorHud() {
       orderId: activeOrder.orderId,
       stepId: currentNode.stepId,
       stepTitle: currentNode.title,
-      stationId: STATION_ID,
+      stationId,
       timestamp: new Date().toISOString(),
     };
     appendStoredSignoffRequest(req);
     broadcastFloorMessage({ type: "STEP_SIGNOFF_REQUESTED", payload: req });
     setSignoffPending(true);
-  }, [activeOrder, currentNode]);
+    playSfx("alert", sfxEnabled);
+  }, [activeOrder, currentNode, sfxEnabled, stationId]);
 
   const getExpectedBarcode = useCallback(
     (node: SopStepNode, order: OrderPayload): string => {
@@ -846,8 +1058,10 @@ export function FloorHud() {
         setMismatchLock(null);
         setPacketVerified(true);
         setPacketInput(scanned);
+        playSfx("chirp", sfxEnabled);
       } else {
         setPacketVerified(false);
+        playSfx("buzz", sfxEnabled);
         setMismatchLock({
           headline: "STOP // MISMATCH DETECTED",
           expectedLabel: `EXPECTED [${expectedCode}]`,
@@ -863,7 +1077,7 @@ export function FloorHud() {
         );
       }
     },
-    [activeOrder, currentNode, emitErrorPrevented, getExpectedBarcode]
+    [activeOrder, currentNode, emitErrorPrevented, getExpectedBarcode, sfxEnabled]
   );
 
   const handleVerifyAwb = useCallback(
@@ -877,7 +1091,9 @@ export function FloorHud() {
         setMismatchLock(null);
         setAwbVerified(true);
         setAwbInput(scanned);
+        playSfx("chirp", sfxEnabled);
       } else {
+        playSfx("buzz", sfxEnabled);
         setMismatchLock({
           headline: "WRONG SHIPPING LABEL — DO NOT PACK",
           expectedLabel: `ORDER ${activeOrder.orderId} [${expectedAwb}]`,
@@ -894,7 +1110,7 @@ export function FloorHud() {
         );
       }
     },
-    [activeOrder, currentNode, emitErrorPrevented]
+    [activeOrder, currentNode, emitErrorPrevented, sfxEnabled]
   );
 
   const handleVerifyCustomerPhone = useCallback(
@@ -935,6 +1151,7 @@ export function FloorHud() {
 
     const durationSec = getSilentElapsedSec();
     const completedOnTime = durationSec <= currentNode.targetSec;
+    playSfx("chirp", sfxEnabled);
     const trackingId =
       activeOrder?.orderId ??
       activeToken?.tokenId ??
@@ -1005,6 +1222,7 @@ export function FloorHud() {
     if (nextIdx !== -1) {
       setStepIndex(nextIdx);
       setLastQcResult(null);
+      resetStepInterlocks();
       if (activeOrder) {
         syncOrderTracking(
           activeOrder,
@@ -1055,9 +1273,11 @@ export function FloorHud() {
       setOrderOnHold(false);
       setStepIndex(0);
       setLastQcResult(null);
+      resetStepInterlocks();
       orderStartTimeRef.current = null;
     } else {
       setStepIndex(0);
+      resetStepInterlocks();
     }
   }, [
     activeOrder,
@@ -1069,6 +1289,8 @@ export function FloorHud() {
     isStepGateSatisfied,
     mode,
     notDoneModalOpen,
+    resetStepInterlocks,
+    sfxEnabled,
     stepIndex,
     stepNodes,
     stepStatuses,
@@ -1096,6 +1318,7 @@ export function FloorHud() {
     const nextIdx = Math.max(0, stepIndex - 1);
     setStepIndex(nextIdx);
     setLastQcResult(null);
+    resetStepInterlocks();
     if (activeOrder) {
       syncOrderTracking(activeOrder, stepStatuses, nextIdx, "IN_PROGRESS", false);
     }
@@ -1106,6 +1329,7 @@ export function FloorHud() {
     isQuarantined,
     notDoneModalOpen,
     orderOnHold,
+    resetStepInterlocks,
     stepIndex,
     stepNodes,
     stepStatuses,
@@ -1156,6 +1380,8 @@ export function FloorHud() {
         );
         if (jumpIdx !== -1) {
           setStepIndex(jumpIdx);
+          setLastQcResult(null);
+          resetStepInterlocks();
           syncOrderTracking(
             activeOrder,
             updatedStatuses,
@@ -1174,45 +1400,92 @@ export function FloorHud() {
         id: `alert-${Date.now()}`,
         timestamp: new Date().toISOString(),
         orderId: activeOrder.orderId,
-        stationId: STATION_ID,
+        stationId,
         stepId: currentNode.stepId,
         stepTitle: currentNode.title,
         defectReason: reason,
       };
       appendStoredAlert(alert);
       broadcastFloorMessage({ type: "DEFECT_ALERT", payload: alert });
+      playSfx("alert", sfxEnabled);
 
-      if (isRouteRedBin) {
-        setIsQuarantined(true);
-        syncOrderTracking(
-          activeOrder,
-          updatedStatuses,
-          stepIndex,
-          "QUARANTINED",
-          false
-        );
-      } else {
-        setOrderOnHold(true);
-        syncOrderTracking(
-          activeOrder,
-          updatedStatuses,
-          stepIndex,
-          "NEEDS_REVIEW",
-          true
-        );
-      }
+      syncOrderTracking(
+        activeOrder,
+        updatedStatuses,
+        stepIndex,
+        isRouteRedBin ? "QUARANTINED" : "NEEDS_REVIEW",
+        !isRouteRedBin
+      );
+
+      // Stop workflow for this order and show Supervisor Acknowledgment Pending screen with Move Further option
+      setPendingAckOrder({
+        orderId: activeOrder.orderId,
+        stepTitle: currentNode.title,
+        reason,
+        acknowledged: false,
+      });
+      setActiveOrder(null);
+      setIsQuarantined(false);
+      setOrderOnHold(false);
+      setStepIndex(0);
+      setLastQcResult(null);
+      resetStepInterlocks();
     },
     [
       activeOrder,
       currentNode,
       emitEvent,
       getSilentElapsedSec,
+      resetStepInterlocks,
       stepIndex,
       stepNodes,
       stepStatuses,
+      sfxEnabled,
+      stationId,
       syncOrderTracking,
     ]
   );
+
+  const handleAskCopilot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!copilotQuestion.trim() || copilotLoading) return;
+    setCopilotLoading(true);
+    try {
+      const res = await fetch("/api/floor-copilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: copilotQuestion.trim(),
+          mode,
+          role: storeRole,
+          order: activeOrder,
+          currentStep: currentNode,
+          activeLock: mismatchLock?.headline ?? thresholdBreach ?? null,
+        }),
+      });
+      const data = (await res.json()) as {
+        summary?: string;
+        bullets?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Copilot request failed");
+      }
+      setCopilotAnswer({
+        summary: data.summary || "TECHNICAL GUIDANCE",
+        bullets: Array.isArray(data.bullets) ? data.bullets : [],
+      });
+    } catch (err) {
+      setCopilotAnswer({
+        summary: "COPILOT ERROR",
+        bullets: [
+          err instanceof Error ? err.message : "Unable to reach Floor Copilot.",
+        ],
+      });
+    } finally {
+      setCopilotLoading(false);
+    }
+  };
 
   const handleAskFloorOsException = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1382,13 +1655,16 @@ export function FloorHud() {
         }
       );
 
-      if (!result.passed) {
+      if (result.passed) {
+        playSfx("chime", sfxEnabled);
+      } else {
+        playSfx("buzz", sfxEnabled);
         const reason = result.detectedIssues[0] || "AI VISION QC FAIL";
         const alert: ActiveAlert = {
           id: `alert-${Date.now()}`,
           timestamp: new Date().toISOString(),
           orderId: activeOrder.orderId,
-          stationId: STATION_ID,
+          stationId,
           stepId: currentNode.stepId,
           stepTitle: currentNode.title,
           defectReason: reason.toUpperCase(),
@@ -1398,7 +1674,7 @@ export function FloorHud() {
         setIsQuarantined(true);
       }
     },
-    [activeOrder, currentNode, emitEvent, getSilentElapsedSec]
+    [activeOrder, currentNode, emitEvent, getSilentElapsedSec, sfxEnabled, stationId]
   );
 
   const handleVoiceCommand = useCallback(
@@ -1444,13 +1720,52 @@ export function FloorHud() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
         return;
       }
 
+      // Plug-and-play USB HID barcode scanner listener (< 50ms inter-keystroke burst + Enter)
+      if (
+        activeOrder &&
+        currentNode?.hardware.barcodeInterlock &&
+        !isQuarantined &&
+        !notDoneModalOpen &&
+        !walkInModalOpen &&
+        !docsModalOpen
+      ) {
+        const now = Date.now();
+        if (e.key === "Enter") {
+          const scanned = hidBufferRef.current.trim();
+          hidBufferRef.current = "";
+          if (scanned.length >= 4 && now - hidLastKeyTimeRef.current < 120) {
+            e.preventDefault();
+            if (currentNode.hardware.expectedBarcodeField === "awb") {
+              handleVerifyAwb(scanned);
+            } else {
+              handleVerifyLensPacket(scanned);
+            }
+            return;
+          }
+        } else if (e.key.length === 1) {
+          if (now - hidLastKeyTimeRef.current > 50) {
+            hidBufferRef.current = e.key;
+          } else {
+            hidBufferRef.current += e.key;
+          }
+          hidLastKeyTimeRef.current = now;
+        }
+      }
+
+      if (e.shiftKey) return;
+
       if (e.code === "Space") {
+        if (pendingAckOrder && !notDoneModalOpen && !walkInModalOpen && !docsModalOpen) {
+          e.preventDefault();
+          setPendingAckOrder(null);
+          return;
+        }
         if (
           currentNode &&
           !notDoneModalOpen &&
@@ -1493,6 +1808,7 @@ export function FloorHud() {
         } else if (docsModalOpen) {
           e.preventDefault();
           setDocsModalOpen(false);
+    setRxExpanded(false);
         }
       }
     };
@@ -1505,25 +1821,39 @@ export function FloorHud() {
     docsModalOpen,
     handleMarkDone,
     handleStepRollback,
+    handleVerifyAwb,
+    handleVerifyLensPacket,
     isQuarantined,
     isStepGateSatisfied,
     notDoneModalOpen,
+    pendingAckOrder,
+    resetStepInterlocks,
+    sfxEnabled,
     stepIndex,
     walkInModalOpen,
   ]);
 
+  const copy = getHudCopy(locale);
+  const localizedStep = currentNode
+    ? getLocalizedStepText(
+        locale,
+        currentNode.stepId,
+        currentNode.instruction,
+        currentNode.subNote
+      )
+    : null;
+
   const instructionText =
-    activeOrder && currentNode
-      ? interpolateOrderTemplate(currentNode.instruction, activeOrder)
-      : currentNode
-      ? currentNode.instruction
-      : "SCAN TRAY QR TO INITIALIZE WORKFLOW";
+    activeOrder && localizedStep
+      ? interpolateOrderTemplate(localizedStep.instruction, activeOrder)
+      : localizedStep
+      ? localizedStep.instruction
+      : copy.standbyHeadline;
 
   const subNoteText =
-    activeOrder && currentNode?.subNote
-      ? interpolateOrderTemplate(currentNode.subNote, activeOrder)
-      : currentNode?.subNote ??
-        "Place eyewear tray under overhead scanner or select a demo order on the left.";
+    activeOrder && localizedStep?.subNote
+      ? interpolateOrderTemplate(localizedStep.subNote, activeOrder)
+      : localizedStep?.subNote ?? copy.standbySubNote;
 
   const telemetryText = currentNode?.thresholdRule?.enabled
     ? `${currentNode.thresholdRule.metricName.toUpperCase()}: ${
@@ -1572,12 +1902,55 @@ export function FloorHud() {
     currentNode?.validatedBy === "SUPERVISOR_SIGNOFF";
 
   const primaryActionLabel = isQuarantined
-    ? "CONFIRM QUARANTINE [SPACE]"
+    ? copy.confirmQuarantineBtn
     : isAwbInterlock
-    ? "CONFIRM DISPATCH [SPACE]"
+    ? copy.confirmDispatchBtn
     : isCustomerHandoverStep
-    ? "COMPLETE HANDOVER [SPACE]"
-    : "MARK DONE [SPACE]";
+    ? copy.completeHandoverBtn
+    : copy.markDoneBtn;
+
+  const dockLockReason = useMemo(() => {
+    if (!activeOrder || isQuarantined || isStepGateSatisfied) return null;
+    if (orderOnHold) return "LOCKED: ORDER ON HOLD";
+    if (mismatchLock) return "LOCKED: BARCODE MISMATCH";
+    if (thresholdBreach) return "LOCKED: OUT OF SPEC";
+    if (currentNode?.riskFlag === "HIGH-PRECISION" && !highPrecisionChecked) {
+      return "LOCKED: CONFIRM HIGH-PRECISION GATE";
+    }
+    if (currentNode?.thresholdRule?.enabled && !thresholdVerified) {
+      return `LOCKED: MEASURE ${currentNode.thresholdRule.metricName.toUpperCase()}`;
+    }
+    if (isAwbInterlock && !awbVerified) {
+      return `LOCKED: SCAN AWB (${activeOrder.expectedBarcodes.awb})`;
+    }
+    if (isPacketInterlock && !packetVerified && currentNode) {
+      return `LOCKED: SCAN ${getExpectedBarcode(currentNode, activeOrder)}`;
+    }
+    if (currentNode?.hardware.cameraAccess && !lastQcResult?.passed) {
+      return "LOCKED: RUN AI VISION QC";
+    }
+    if (isCustomerHandoverStep) {
+      return "LOCKED: VERIFY PHONE LAST 4 & PACK-OUT";
+    }
+    return "LOCKED: COMPLETE GATE";
+  }, [
+    activeOrder,
+    awbVerified,
+    currentNode,
+    getExpectedBarcode,
+    highPrecisionChecked,
+    isAwbInterlock,
+    isCustomerHandoverStep,
+    isPacketInterlock,
+    isQuarantined,
+    isStepGateSatisfied,
+    lastQcResult?.passed,
+    mismatchLock,
+    orderOnHold,
+    packetVerified,
+    thresholdBreach,
+    thresholdVerified,
+  ]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#0A0A0A] text-[#F5F5F5]">
@@ -1595,19 +1968,20 @@ export function FloorHud() {
         </div>
       )}
 
-      {/* TOP BAR (48px) */}
-      <header className="h-[48px] shrink-0 border-b border-[#262626] bg-[#111111] px-4 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* TOP BAR (56px iPad-first — 4 clean zones) */}
+      <header className="h-[56px] shrink-0 border-b border-[#1F1F1F] bg-[#111111] px-4 flex items-center justify-between">
+        {/* ZONE 1: Brand + Mode/Role */}
+        <div className="flex items-center gap-3 pr-4 border-r border-[#1F1F1F] min-w-0 h-full">
           <span className="font-mono text-xs font-bold tracking-[0.15em] uppercase text-[#F5F5F5] whitespace-nowrap">
-            FLOOR-OS // {STATION_ID}
+            FLOOR-OS
           </span>
 
-          <div className="flex border border-[#262626] bg-[#0A0A0A]">
+          <div className="flex border border-[#1F1F1F] bg-[#0A0A0A]">
             <button
               type="button"
               disabled={trayLocked}
               onClick={() => handleModeSwitch("factory")}
-              className={`px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.15em] transition-colors ${
+              className={`px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.15em] transition-colors ${
                 trayLocked ? "cursor-not-allowed opacity-70" : "cursor-pointer"
               } ${
                 mode === "factory"
@@ -1621,7 +1995,7 @@ export function FloorHud() {
               type="button"
               disabled={trayLocked}
               onClick={() => handleModeSwitch("store")}
-              className={`px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.15em] border-l border-[#262626] transition-colors ${
+              className={`px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.15em] border-l border-[#1F1F1F] transition-colors ${
                 trayLocked ? "cursor-not-allowed opacity-70" : "cursor-pointer"
               } ${
                 mode === "store"
@@ -1634,7 +2008,7 @@ export function FloorHud() {
           </div>
 
           {mode === "store" && (
-            <div className="flex border border-[#262626] bg-[#0A0A0A]">
+            <div className="flex border border-[#1F1F1F] bg-[#0A0A0A]">
               {(["optometrist", "stylist", "dispenser"] as const).map(
                 (role, idx) => (
                   <button
@@ -1644,7 +2018,7 @@ export function FloorHud() {
                     onClick={() => handleStoreRoleSwitch(role)}
                     className={`px-2 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition-colors ${
                       trayLocked ? "cursor-not-allowed opacity-70" : "cursor-pointer"
-                    } ${idx > 0 ? "border-l border-[#262626]" : ""} ${
+                    } ${idx > 0 ? "border-l border-[#1F1F1F]" : ""} ${
                       storeRole === role
                         ? "bg-[#00E676] text-[#0A0A0A] font-bold"
                         : "text-[#737373] hover:text-[#F5F5F5]"
@@ -1664,12 +2038,16 @@ export function FloorHud() {
               className="flex items-center gap-1 px-2.5 py-1 border border-[#00E676] bg-[#0A0A0A] text-[#00E676] hover:bg-[#00E676] hover:text-[#0A0A0A] font-mono text-[10px] font-bold uppercase tracking-[0.12em] cursor-pointer transition-colors"
             >
               <Plus className="w-3 h-3" />
-              <span>NEW WALK-IN</span>
+              <span>WALK-IN</span>
             </button>
           )}
+        </div>
 
-          <div className="hidden xl:flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.15em]">
-            <span className="text-[#737373]">ORDER:</span>
+        {/* ZONE 2: Active Station / Order Context Pill */}
+        <div className="hidden lg:flex items-center gap-2 px-4 border-r border-[#1F1F1F] h-full">
+          <div className="flex items-center gap-2 px-2.5 py-1 border border-[#1F1F1F] bg-[#0A0A0A] font-mono text-[10px] uppercase tracking-[0.14em]">
+            <span className="text-[#737373]">{stationId}</span>
+            <span className="text-[#3F3F46]">{"//"}</span>
             <span
               className={
                 activeOrder
@@ -1679,60 +2057,168 @@ export function FloorHud() {
             >
               {activeOrder ? activeOrder.orderId : "IDLE"}
             </span>
-            {trayLocked && (
-              <span className="flex items-center gap-1 px-1.5 py-0.5 border border-[#262626] bg-[#0A0A0A] text-[#737373] text-[10px]">
-                <Lock className="w-2.5 h-2.5 text-[#FFB300]" />
-                TRAY LOCKED
-              </span>
-            )}
+            {trayLocked && <Lock className="w-2.5 h-2.5 text-[#FFB300]" />}
             {activeOrder?.priority === "RUSH" && (
-              <span className="px-1.5 py-0.5 border border-[#FFB300] text-[#FFB300] text-[10px] font-bold">
-                RUSH
-              </span>
+              <span className="text-[#FFB300] font-bold">RUSH</span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        {/* ZONE 3: Utility Popover (PREFS) */}
+        <div className="relative px-4 border-r border-[#1F1F1F] h-full flex items-center">
           <button
             type="button"
-            onClick={toggleListening}
-            disabled={!isSupported}
-            className={`flex items-center gap-2 px-2.5 py-1 border font-mono text-[11px] uppercase tracking-[0.15em] cursor-pointer disabled:opacity-40 ${
-              isListening
-                ? "border-[#FFB300] text-[#FFB300] bg-[#0A0A0A]"
-                : "border-[#262626] text-[#737373] hover:text-[#F5F5F5]"
+            onClick={() => setPrefsOpen((v) => !v)}
+            className={`flex items-center gap-2 px-2.5 py-1 border font-mono text-[10px] uppercase tracking-[0.14em] cursor-pointer transition-colors ${
+              prefsOpen || isListening
+                ? "border-[#00E676] text-[#00E676] bg-[#0A0A0A]"
+                : "border-[#1F1F1F] text-[#A1A1AA] bg-[#0A0A0A] hover:text-[#F5F5F5]"
             }`}
           >
-            {isListening ? (
-              <Mic className="w-3.5 h-3.5 text-[#FFB300]" />
-            ) : (
-              <MicOff className="w-3.5 h-3.5 text-[#737373]" />
-            )}
-            <span>{isListening ? "VOICE: ARMED" : "VOICE: OFF"}</span>
-            {isListening && lastTranscript && (
-              <span className="hidden lg:inline text-[#F5F5F5] max-w-[100px] truncate">
-                [{lastTranscript}]
-              </span>
-            )}
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>PREFS</span>
+            <span className="text-[#737373]">
+              [{locale.toUpperCase()}
+              {isListening ? " • MIC" : ""}]
+            </span>
           </button>
 
-          <Link
-            href="/supervisor"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-2.5 py-1 border border-[#262626] bg-[#0A0A0A] font-mono text-[11px] uppercase tracking-[0.15em] text-[#F5F5F5] hover:border-[#F5F5F5] transition-colors"
+          {prefsOpen && (
+            <div className="absolute right-4 top-[50px] z-50 w-[260px] border border-[#262626] bg-[#111111] p-3.5 space-y-3 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#1F1F1F] pb-2 font-mono text-[10px] uppercase tracking-[0.15em] text-[#737373]">
+                <span>WORKSTATION PREFS</span>
+                <button
+                  type="button"
+                  onClick={() => setPrefsOpen(false)}
+                  className="text-[#737373] hover:text-[#F5F5F5] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-mono text-[9px] uppercase tracking-[0.15em] text-[#737373]">
+                  STATION ID
+                </label>
+                <select
+                  value={stationId}
+                  disabled={trayLocked}
+                  onChange={(e) => setStationId(e.target.value)}
+                  className="w-full bg-[#0A0A0A] border border-[#1F1F1F] px-2.5 py-1.5 font-mono text-[11px] font-bold uppercase text-[#00E676] focus:outline-none disabled:opacity-60"
+                >
+                  {STATION_IDS.map((id) => (
+                    <option key={id} value={id} className="bg-[#111111] text-[#F5F5F5]">
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA]">
+                  LANGUAGE
+                </span>
+                <div className="flex border border-[#1F1F1F] bg-[#0A0A0A]">
+                  {(["en", "hi"] as const).map((lang, idx) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => setLocale(lang)}
+                      className={`px-2.5 py-1 font-mono text-[10px] uppercase cursor-pointer ${
+                        idx > 0 ? "border-l border-[#1F1F1F]" : ""
+                      } ${
+                        locale === lang
+                          ? "bg-[#F5F5F5] text-[#0A0A0A] font-bold"
+                          : "text-[#737373] hover:text-[#F5F5F5]"
+                      }`}
+                    >
+                      {lang.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA]">
+                  AUDIO SFX
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSfxEnabled((v) => !v)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 border font-mono text-[10px] uppercase cursor-pointer ${
+                    sfxEnabled
+                      ? "border-[#00E676] text-[#00E676] bg-[#0A0A0A]"
+                      : "border-[#1F1F1F] text-[#737373] bg-[#0A0A0A]"
+                  }`}
+                >
+                  {sfxEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+                  <span>{sfxEnabled ? "ON" : "OFF"}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#A1A1AA]">
+                  VOICE MIC
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleListening}
+                  disabled={!isSupported}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 border font-mono text-[10px] uppercase cursor-pointer disabled:opacity-40 ${
+                    isListening
+                      ? "border-[#FFB300] text-[#FFB300] bg-[#0A0A0A]"
+                      : "border-[#1F1F1F] text-[#737373] bg-[#0A0A0A]"
+                  }`}
+                >
+                  {isListening ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                  <span>{isListening ? "ARMED" : "OFF"}</span>
+                </button>
+              </div>
+
+              {isListening && lastTranscript && (
+                <div className="border-t border-[#1F1F1F] pt-2 font-mono text-[10px] text-[#737373] truncate">
+                  LAST: <span className="text-[#F5F5F5]">{lastTranscript}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ZONE 4: AI Copilot + Supervisor + User Badge */}
+        <div className="flex items-center gap-2 pl-4">
+          <button
+            type="button"
+            onClick={() => setCopilotOpen((v) => !v)}
+            className={`flex items-center gap-1.5 px-2.5 py-1 border font-mono text-[10px] font-bold uppercase tracking-[0.12em] cursor-pointer ${
+              copilotOpen
+                ? "border-[#00E676] bg-[#00E676] text-[#0A0A0A]"
+                : "border-[#00E676] text-[#00E676] bg-[#0A0A0A] hover:bg-[#00E676] hover:text-[#0A0A0A]"
+            }`}
           >
-            <span>SUPERVISOR</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </Link>
+            <Cpu className="w-3 h-3" />
+            <span>AI COPILOT</span>
+          </button>
+
+          {currentUser && currentUser.role !== "FLOOR_STAFF" && (
+            <Link
+              href="/supervisor"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1 px-2.5 py-1 border border-[#1F1F1F] bg-[#0A0A0A] font-mono text-[10px] uppercase tracking-[0.14em] text-[#F5F5F5] hover:border-[#737373] transition-colors"
+            >
+              <span>SUPERVISOR</span>
+              <ArrowUpRight className="w-3 h-3" />
+            </Link>
+          )}
+
+          <UserBadgeControls user={currentUser} />
         </div>
       </header>
 
-      {/* MAIN SPLIT WORKSPACE */}
-      <main className="flex-1 flex min-h-0">
-        {/* LEFT PANE (~55% width) */}
-        <section className="w-[55%] h-full border-r border-[#262626] min-w-0">
+      {/* MAIN SPLIT WORKSPACE (iPad Portrait stacked / Landscape & Desktop split) */}
+      <main className="flex-1 flex flex-col lg:flex-row min-h-0">
+        {/* LEFT PANE */}
+        <section className="w-full lg:w-[52%] h-[42vh] lg:h-full border-b lg:border-b-0 lg:border-r border-[#1F1F1F] min-w-0 shrink-0">
           {mode === "store" && storeRole === "optometrist" ? (
             <OptometristRxPanel onPublishRx={handlePublishRx} />
           ) : mode === "store" && storeRole === "stylist" ? (
@@ -1781,8 +2267,84 @@ export function FloorHud() {
           )}
         </section>
 
-        {/* RIGHT PANE (~45% width, vertical flex) */}
-        <section className="w-[45%] h-full flex flex-col justify-between min-w-0 bg-[#0A0A0A] relative">
+        {/* RIGHT PANE */}
+        <section className="w-full lg:w-[48%] flex-1 lg:h-full flex flex-col justify-between min-w-0 bg-[#0A0A0A] relative min-h-0">
+          {/* PENDING SUPERVISOR ACKNOWLEDGMENT SCREEN (After NOT DONE) */}
+          {pendingAckOrder && !activeOrder && (
+            <div className="absolute inset-0 z-30 bg-[#0A0A0A] flex flex-col justify-between">
+              <div className="h-12 border-b border-[#262626] bg-[#111111] px-5 flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em]">
+                <span className="text-[#FFB300] font-bold">
+                  WORKFLOW STOPPED {"//"} {pendingAckOrder.orderId}
+                </span>
+                <span
+                  className={
+                    pendingAckOrder.acknowledged
+                      ? "text-[#00E676] font-bold"
+                      : "text-[#FFB300] font-bold"
+                  }
+                >
+                  {pendingAckOrder.acknowledged
+                    ? "ACKNOWLEDGED"
+                    : "PENDING SUPERVISOR"}
+                </span>
+              </div>
+
+              <div className="flex-1 p-6 lg:p-8 flex flex-col justify-center">
+                <div
+                  className={`border-2 bg-[#111111] p-6 space-y-4 ${
+                    pendingAckOrder.acknowledged
+                      ? "border-[#00E676]"
+                      : "border-[#FFB300]"
+                  }`}
+                >
+                  <div
+                    className={`font-mono text-xs font-bold uppercase tracking-[0.15em] ${
+                      pendingAckOrder.acknowledged
+                        ? "text-[#00E676]"
+                        : "text-[#FFB300]"
+                    }`}
+                  >
+                    {pendingAckOrder.acknowledged
+                      ? `ACKNOWLEDGED BY SUPERVISOR (${pendingAckOrder.supervisorAction ?? "APPROVED"})`
+                      : "YET TO BE ACKNOWLEDGED BY SUPERVISOR"}
+                  </div>
+
+                  <div className="font-sans text-3xl font-bold leading-tight text-[#F5F5F5]">
+                    Order {pendingAckOrder.orderId} paused at{" "}
+                    {pendingAckOrder.stepTitle}
+                  </div>
+
+                  <div className="border border-[#262626] bg-[#0A0A0A] p-3 font-mono text-xs space-y-1">
+                    <div className="text-[#737373]">
+                      FLAGGED REASON:{" "}
+                      <span className="text-[#FF3B30] font-bold">
+                        {pendingAckOrder.reason}
+                      </span>
+                    </div>
+                    <div className="text-[#737373]">
+                      STATUS:{" "}
+                      <span className="text-[#F5F5F5]">
+                        {pendingAckOrder.acknowledged
+                          ? "Supervisor reviewed. Re-scan order later to resume, or move further now."
+                          : "Supervisor Control Tower notified. You can move further to the next order."}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="h-[88px] shrink-0 border-t border-[#262626]">
+                <button
+                  type="button"
+                  onClick={() => setPendingAckOrder(null)}
+                  className="w-full h-full bg-[#00E676] text-[#0A0A0A] hover:bg-[#00C864] font-mono text-sm font-bold uppercase tracking-[0.15em] flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  MOVE FURTHER — NEXT ORDER [SPACE]
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ORDER ON HOLD SUPERVISOR DIRECTIVE LOCK */}
           {orderOnHold && activeOrder && (
             <div className="absolute inset-0 z-30 bg-[#0A0A0A]/95 flex flex-col items-center justify-center p-8 text-center">
@@ -1791,10 +2353,10 @@ export function FloorHud() {
                   SUPERVISOR REVIEW // ORDER {activeOrder.orderId}
                 </div>
                 <div className="font-sans text-2xl font-bold text-[#FFB300]">
-                  ORDER ON HOLD — AWAITING SUPERVISOR
+                  {copy.holdTitle}
                 </div>
                 <p className="font-mono text-xs text-[#737373]">
-                  Use the Supervisor Control Tower to Approve &amp; Advance, Send Back to a Step, or Force Dispatch.
+                  {copy.holdSub}
                 </p>
               </div>
             </div>
@@ -1857,9 +2419,35 @@ export function FloorHud() {
             </div>
           </div>
 
-          {/* Command Area */}
-          <div className="flex-1 p-5 lg:p-6 flex flex-col justify-between gap-4 overflow-y-auto">
-            <div className="space-y-3">
+          {/* Segmented Step Progress Strip */}
+          {activeOrder && stepNodes.length > 0 && !isQuarantined && (
+            <div className="shrink-0 h-[4px] w-full bg-[#111111] flex gap-[2px]">
+              {stepNodes.map((node, idx) => {
+                const st = stepStatuses[node.stepId]?.status;
+                const isCurrent = idx === stepIndex;
+                const segColor =
+                  st === "DONE"
+                    ? "bg-[#00E676]"
+                    : st === "NOT_DONE"
+                    ? "bg-[#FF3B30]"
+                    : isCurrent
+                    ? "bg-[#F5F5F5]"
+                    : "bg-[#1F1F1F]";
+                return (
+                  <div
+                    key={node.stepId}
+                    title={`${idx + 1}. ${node.title}`}
+                    className={`flex-1 h-full transition-colors ${segColor}`}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {/* Command Area (Zero-scroll breathing room on 1280x800) */}
+          <div className="flex-1 flex flex-col justify-between min-h-0 overflow-y-auto">
+            {/* HEADLINE ZONE */}
+            <div className="px-7 py-5 space-y-2.5">
               <div className="font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
                 {activeOrder
                   ? `${activeOrder.brand.toUpperCase()} // ${activeOrder.model.toUpperCase()} // ${
@@ -1870,8 +2458,57 @@ export function FloorHud() {
                   : "AWAITING TRAY ASSIGNMENT"}
               </div>
 
+              {/* Compact Inline Optical Rx Bar */}
+              {activeOrder && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-1.5 border-y border-[#1F1F1F] font-mono text-[11px] tabular-nums text-[#A1A1AA]">
+                    <span className="truncate">
+                      <span className="text-[#737373]">OS</span> {activeOrder.rx.left.sph} / {activeOrder.rx.left.cyl} × {activeOrder.rx.left.axis}
+                      <span className="text-[#3F3F46] mx-2">|</span>
+                      <span className="text-[#737373]">OD</span> {activeOrder.rx.right.sph} / {activeOrder.rx.right.cyl} × {activeOrder.rx.right.axis}
+                      <span className="text-[#3F3F46] mx-2">|</span>
+                      <span className="text-[#737373]">PD</span> {activeOrder.rx.pd}
+                      {activeOrder.rx.left.add ? ` • ADD ${activeOrder.rx.left.add}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRxExpanded((v) => !v)}
+                      className="text-[10px] uppercase tracking-[0.14em] text-[#737373] hover:text-[#F5F5F5] cursor-pointer shrink-0"
+                    >
+                      {rxExpanded ? "HIDE RX" : "EXPAND RX"}
+                    </button>
+                  </div>
+
+                  {rxExpanded && (
+                    <div className="border border-[#1F1F1F] bg-[#111111]">
+                      <div className="grid grid-cols-5 border-b border-[#1F1F1F] font-mono text-[10px] uppercase tracking-[0.15em] text-[#737373]">
+                        <div className="p-2 border-r border-[#1F1F1F]">EYE</div>
+                        <div className="p-2 border-r border-[#1F1F1F]">SPH</div>
+                        <div className="p-2 border-r border-[#1F1F1F]">CYL</div>
+                        <div className="p-2 border-r border-[#1F1F1F]">AXIS</div>
+                        <div className="p-2">COATING</div>
+                      </div>
+                      <div className="grid grid-cols-5 border-b border-[#1F1F1F] font-mono text-xs tabular-nums">
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#737373] font-bold">OS [L]</div>
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#F5F5F5]">{activeOrder.rx.left.sph}</div>
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#F5F5F5]">{activeOrder.rx.left.cyl}</div>
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#F5F5F5]">{activeOrder.rx.left.axis}</div>
+                        <div className="p-2 text-[#F5F5F5] text-[10px] truncate">{activeOrder.rx.left.coating}</div>
+                      </div>
+                      <div className="grid grid-cols-5 font-mono text-xs tabular-nums">
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#737373] font-bold">OD [R]</div>
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#F5F5F5]">{activeOrder.rx.right.sph}</div>
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#F5F5F5]">{activeOrder.rx.right.cyl}</div>
+                        <div className="p-2 border-r border-[#1F1F1F] text-[#F5F5F5]">{activeOrder.rx.right.axis}</div>
+                        <div className="p-2 text-[#F5F5F5] text-[10px] truncate">{activeOrder.rx.right.coating}</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <h1
-                className={`font-sans font-bold text-[36px] xl:text-[44px] leading-[1.02] tracking-[-0.03em] ${
+                className={`font-sans font-bold text-[30px] xl:text-[38px] leading-[1.04] tracking-[-0.03em] pt-1 ${
                   isQuarantined || mismatchLock || thresholdBreach
                     ? "text-[#FF3B30]"
                     : "text-[#F5F5F5]"
@@ -1884,9 +2521,61 @@ export function FloorHud() {
                 {subNoteText}
               </p>
 
+              {/* Store Mode 3-Stage Retail Journey Breadcrumb + Live Token Context */}
+              {mode === "store" && (storeRole === "optometrist" || storeRole === "stylist") && (
+                <div className="pt-2 space-y-3">
+                  <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em]">
+                    <span
+                      className={
+                        storeRole === "optometrist"
+                          ? "px-2 py-1 border border-[#00E676] text-[#00E676] font-bold"
+                          : "px-2 py-1 border border-[#1F1F1F] text-[#737373]"
+                      }
+                    >
+                      1. OPTOMETRIST
+                    </span>
+                    <span className="text-[#3F3F46]">→</span>
+                    <span
+                      className={
+                        storeRole === "stylist"
+                          ? "px-2 py-1 border border-[#00E676] text-[#00E676] font-bold"
+                          : "px-2 py-1 border border-[#1F1F1F] text-[#737373]"
+                      }
+                    >
+                      2. STYLIST
+                    </span>
+                    <span className="text-[#3F3F46]">→</span>
+                    <span className="px-2 py-1 border border-[#1F1F1F] text-[#737373]">
+                      3. DISPENSER
+                    </span>
+                  </div>
+
+                  {storeRole === "stylist" && activeToken && (
+                    <div className="border border-[#1F1F1F] bg-[#111111] p-3.5 space-y-1.5 font-mono text-xs">
+                      <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.14em]">
+                        <span className="text-[#00E676] font-bold">
+                          ACTIVE TOKEN: {activeToken.tokenId} ({activeToken.customerName})
+                        </span>
+                        <span className="text-[#737373]">{activeToken.lensType}</span>
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[#F5F5F5]">
+                        OS {activeToken.rx.left.sph} / {activeToken.rx.left.cyl} × {activeToken.rx.left.axis}
+                        <span className="text-[#3F3F46] mx-2">|</span>
+                        OD {activeToken.rx.right.sph} / {activeToken.rx.right.cyl} × {activeToken.rx.right.axis}
+                        <span className="text-[#3F3F46] mx-2">|</span>
+                        PD {activeToken.rx.pd}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* ACTIVE INTERLOCK ZONE (Flat hairline separation, zero box-in-box nesting) */}
+            <div className="flex-1 flex flex-col justify-end">
               {/* RED MISMATCH LOCK PANEL */}
               {mismatchLock && (
-                <div className="border-2 border-[#FF3B30] bg-[#111111] p-4 space-y-1.5 font-mono">
+                <div className="border-t-2 border-[#FF3B30] bg-[#111111] px-7 py-4 space-y-1.5 font-mono">
                   <div className="text-xs font-bold uppercase tracking-[0.15em] text-[#FF3B30]">
                     {mismatchLock.headline}
                   </div>
@@ -1902,12 +2591,12 @@ export function FloorHud() {
                 </div>
               )}
 
-              {/* DYNAMIC THRESHOLD & TOLERANCE VERIFICATION PANEL */}
+              {/* DYNAMIC THRESHOLD & TOLERANCE VERIFICATION */}
               {!isQuarantined &&
                 activeOrder &&
                 currentNode?.thresholdRule?.enabled && (
-                  <div className="border border-[#262626] bg-[#111111] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.12em]">
+                  <div className="border-t border-[#1F1F1F] px-7 py-5 space-y-3">
+                    <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.14em]">
                       <span className="flex items-center gap-2 text-[#F5F5F5]">
                         <Gauge className="w-3.5 h-3.5 text-[#00E676]" />
                         STANDARD &amp; THRESHOLD CHECK
@@ -1941,7 +2630,7 @@ export function FloorHud() {
                         e.preventDefault();
                         handleVerifyThreshold(thresholdInput);
                       }}
-                      className="flex border border-[#262626] bg-[#0A0A0A]"
+                      className="flex border border-[#262626] bg-[#111111]"
                     >
                       <input
                         type="number"
@@ -1949,17 +2638,18 @@ export function FloorHud() {
                         value={thresholdInput}
                         onChange={(e) => setThresholdInput(e.target.value)}
                         placeholder={`ENTER ${currentNode.thresholdRule.metricName.toUpperCase()} (${currentNode.thresholdRule.unit})`}
-                        className="flex-1 bg-transparent px-3 py-1.5 font-mono text-xs tabular-nums text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
+                        className="flex-1 min-h-[46px] bg-transparent px-4 py-2.5 font-mono text-sm tabular-nums text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
                       />
                       <button
                         type="submit"
-                        className="px-3 py-1.5 border-l border-[#262626] font-mono text-[10px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#161616] cursor-pointer"
+                        className="min-h-[46px] px-5 py-2.5 border-l border-[#262626] font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#1A1A1A] cursor-pointer"
                       >
                         VERIFY VALUE
                       </button>
                     </form>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.12em] text-zinc-500">
+                      <span>DEMO TRIGGERS:</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -1968,9 +2658,9 @@ export function FloorHud() {
                           const mid = Number(((min + max) / 2).toFixed(2));
                           handleVerifyThreshold(String(mid));
                         }}
-                        className="border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] px-2.5 py-1.5 font-mono text-[10px] uppercase text-[#F5F5F5] cursor-pointer"
+                        className="hover:text-zinc-200 underline cursor-pointer"
                       >
-                        SIMULATE IN-RANGE
+                        [ SIMULATE IN-RANGE ]
                       </button>
                       <button
                         type="button"
@@ -1979,14 +2669,14 @@ export function FloorHud() {
                           const breach = Number((max + 0.35).toFixed(2));
                           handleVerifyThreshold(String(breach));
                         }}
-                        className="border border-[#FF3B30]/60 bg-[#0A0A0A] hover:border-[#FF3B30] px-2.5 py-1.5 font-mono text-[10px] uppercase text-[#FF3B30] cursor-pointer"
+                        className="hover:text-[#FF3B30] underline cursor-pointer"
                       >
-                        SIMULATE BREACH
+                        [ SIMULATE BREACH ]
                       </button>
                     </div>
 
                     {thresholdBreach && (
-                      <div className="border-2 border-[#FF3B30] bg-[#0A0A0A] p-3 space-y-2">
+                      <div className="border border-[#FF3B30] bg-[#111111] p-3 space-y-2">
                         <div className="font-mono text-xs font-bold text-[#FF3B30]">
                           {thresholdBreach}
                         </div>
@@ -2006,7 +2696,7 @@ export function FloorHud() {
 
               {/* POKA-YOKE: PACKET VERIFICATION */}
               {isPacketInterlock && activeOrder && currentNode && (
-                <div className="border border-[#262626] bg-[#111111] p-3.5 space-y-2.5">
+                <div className="border-t border-[#1F1F1F] px-7 py-5 space-y-3">
                   <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em]">
                     <span className="flex items-center gap-2 text-[#F5F5F5]">
                       <ScanBarcode className="w-3.5 h-3.5 text-[#00E676]" />
@@ -2030,46 +2720,50 @@ export function FloorHud() {
                       e.preventDefault();
                       handleVerifyLensPacket(packetInput);
                     }}
-                    className="flex border border-[#262626] bg-[#0A0A0A]"
+                    className="flex border border-[#262626] bg-[#111111]"
                   >
                     <input
                       type="text"
                       value={packetInput}
                       onChange={(e) => setPacketInput(e.target.value)}
                       placeholder={`SCAN ${getExpectedBarcode(currentNode, activeOrder)}`}
-                      className="flex-1 bg-transparent px-3 py-1.5 font-mono text-xs uppercase text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
+                      className="flex-1 min-h-[46px] bg-transparent px-4 py-2.5 font-mono text-sm uppercase text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 border-l border-[#262626] font-mono text-[10px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#161616] cursor-pointer"
+                      className="min-h-[46px] px-5 py-2.5 border-l border-[#262626] font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#1A1A1A] cursor-pointer"
                     >
                       VERIFY
                     </button>
                   </form>
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleVerifyLensPacket(
-                          getExpectedBarcode(currentNode, activeOrder)
-                        )
-                      }
-                      className="border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] px-2.5 py-2 font-mono text-[10px] uppercase tracking-[0.1em] text-[#F5F5F5] cursor-pointer"
-                    >
-                      SIMULATE VALID SCAN
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleVerifyLensPacket("WRONG-PKT-999")}
-                      className="border border-[#FF3B30]/60 bg-[#0A0A0A] hover:border-[#FF3B30] px-2.5 py-2 font-mono text-[10px] uppercase tracking-[0.1em] text-[#FF3B30] cursor-pointer"
-                    >
-                      SIMULATE WRONG SCAN
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.12em] text-zinc-500">
+                    <div className="flex items-center gap-3">
+                      <span>DEMO TRIGGERS:</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleVerifyLensPacket(
+                            getExpectedBarcode(currentNode, activeOrder)
+                          )
+                        }
+                        className="hover:text-zinc-200 underline cursor-pointer"
+                      >
+                        [ SIMULATE VALID ]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleVerifyLensPacket("WRONG-PKT-999")}
+                        className="hover:text-[#FF3B30] underline cursor-pointer"
+                      >
+                        [ SIMULATE WRONG ]
+                      </button>
+                    </div>
+                    <span className="text-[#00E676]/80">● HID SCANNER READY</span>
                   </div>
 
                   {!packetVerified && (
-                    <div className="pt-1">
+                    <div>
                       {overridePending ? (
                         <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#FFB300]">
                           AWAITING SUPERVISOR UNLOCK...
@@ -2090,38 +2784,40 @@ export function FloorHud() {
 
               {/* HIGH-PRECISION MANDATORY CHECKBOX */}
               {currentNode?.riskFlag === "HIGH-PRECISION" && !isQuarantined && (
-                <button
-                  type="button"
-                  onClick={() => setHighPrecisionChecked((v) => !v)}
-                  className={`w-full border px-3.5 py-2.5 flex items-center gap-3 font-mono text-xs uppercase tracking-[0.12em] cursor-pointer text-left ${
-                    highPrecisionChecked
-                      ? "border-[#00E676] bg-[#111111] text-[#00E676]"
-                      : "border-[#FFB300] bg-[#111111] text-[#FFB300]"
-                  }`}
-                >
-                  {highPrecisionChecked ? (
-                    <CheckSquare className="w-4 h-4 shrink-0" />
-                  ) : (
-                    <Square className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>AXIS &amp; TOOLING VERIFIED (HIGH-PRECISION GATE)</span>
-                </button>
+                <div className="border-t border-[#1F1F1F] px-7 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setHighPrecisionChecked((v) => !v)}
+                    className={`w-full border px-3.5 py-2.5 flex items-center gap-3 font-mono text-xs uppercase tracking-[0.12em] cursor-pointer text-left ${
+                      highPrecisionChecked
+                        ? "border-[#00E676] bg-[#111111] text-[#00E676]"
+                        : "border-[#FFB300] bg-[#111111] text-[#FFB300]"
+                    }`}
+                  >
+                    {highPrecisionChecked ? (
+                      <CheckSquare className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Square className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>AXIS &amp; TOOLING VERIFIED (HIGH-PRECISION GATE)</span>
+                  </button>
+                </div>
               )}
 
               {/* UNBYPASSABLE VISION QC GATE NOTICE */}
               {currentNode?.hardware.cameraAccess &&
                 !isQuarantined &&
                 !lastQcResult?.passed && (
-                  <div className="border border-[#FFB300] bg-[#111111] px-3.5 py-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[#FFB300]">
+                  <div className="border-t border-[#1F1F1F] px-7 py-4 font-mono text-[11px] uppercase tracking-[0.12em] text-[#FFB300]">
                     QC INTERLOCK: [SPACE] &amp; &quot;DONE&quot; LOCKED UNTIL VISION QC PASSES
                   </div>
                 )}
 
               {/* 3-WAY DISPATCH MATCH (AWB) */}
               {isAwbInterlock && activeOrder && (
-                <div className="space-y-3">
+                <div className="border-t border-[#1F1F1F] px-7 py-5">
                   {!awbVerified ? (
-                    <div className="border border-[#262626] bg-[#111111] p-3.5 space-y-2.5">
+                    <div className="space-y-3">
                       <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em]">
                         <span className="text-[#F5F5F5]">
                           3-WAY DISPATCH MATCH // TRAY: {activeOrder.orderId}
@@ -2134,43 +2830,47 @@ export function FloorHud() {
                           e.preventDefault();
                           handleVerifyAwb(awbInput);
                         }}
-                        className="flex border border-[#262626] bg-[#0A0A0A]"
+                        className="flex border border-[#262626] bg-[#111111]"
                       >
                         <input
                           type="text"
                           value={awbInput}
                           onChange={(e) => setAwbInput(e.target.value)}
                           placeholder={`SCAN AWB (${activeOrder.expectedBarcodes.awb})`}
-                          className="flex-1 bg-transparent px-3 py-1.5 font-mono text-xs uppercase text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
+                          className="flex-1 min-h-[46px] bg-transparent px-4 py-2.5 font-mono text-sm uppercase text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
                         />
                         <button
                           type="submit"
-                          className="px-3 py-1.5 border-l border-[#262626] font-mono text-[10px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#161616] cursor-pointer"
+                          className="min-h-[46px] px-5 py-2.5 border-l border-[#262626] font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-[#00E676] hover:bg-[#1A1A1A] cursor-pointer"
                         >
                           MATCH AWB
                         </button>
                       </form>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleVerifyAwb(activeOrder.expectedBarcodes.awb)
-                          }
-                          className="border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] px-2.5 py-2 font-mono text-[10px] uppercase tracking-[0.1em] text-[#F5F5F5] cursor-pointer"
-                        >
-                          SIMULATE VALID AWB
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleVerifyAwb("AWB-WRONG-9999")}
-                          className="border border-[#FF3B30]/60 bg-[#0A0A0A] hover:border-[#FF3B30] px-2.5 py-2 font-mono text-[10px] uppercase tracking-[0.1em] text-[#FF3B30] cursor-pointer"
-                        >
-                          SIMULATE WRONG AWB
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.12em] text-zinc-500">
+                        <div className="flex items-center gap-3">
+                          <span>DEMO TRIGGERS:</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleVerifyAwb(activeOrder.expectedBarcodes.awb)
+                            }
+                            className="hover:text-zinc-200 underline cursor-pointer"
+                          >
+                            [ SIMULATE VALID AWB ]
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyAwb("AWB-WRONG-9999")}
+                            className="hover:text-[#FF3B30] underline cursor-pointer"
+                          >
+                            [ SIMULATE WRONG AWB ]
+                          </button>
+                        </div>
+                        <span className="text-[#00E676]/80">● HID SCANNER READY</span>
                       </div>
 
-                      <div className="pt-1">
+                      <div>
                         {overridePending ? (
                           <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#FFB300]">
                             AWAITING SUPERVISOR UNLOCK...
@@ -2209,7 +2909,7 @@ export function FloorHud() {
 
               {/* SUPERVISOR SIGN-OFF GATE */}
               {isSignoffStep && (
-                <div className="border border-[#FFB300] bg-[#111111] p-3.5 flex items-center justify-between gap-3">
+                <div className="border-t border-[#1F1F1F] px-7 py-4 flex items-center justify-between gap-3">
                   <div className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#FFB300]">
                     {signoffApprovedBy
                       ? `SIGNED OFF BY ${signoffApprovedBy}`
@@ -2231,7 +2931,7 @@ export function FloorHud() {
 
               {/* STORE DISPENSER CUSTOMER HANDOVER GATE */}
               {isCustomerHandoverStep && activeOrder && (
-                <div className="border border-[#262626] bg-[#111111] p-3.5 space-y-3">
+                <div className="border-t border-[#1F1F1F] px-7 py-5 space-y-3">
                   <div className="flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em]">
                     <span className="text-[#F5F5F5]">
                       HANDOVER GATE // PHONE LAST 4 DIGITS
@@ -2250,7 +2950,7 @@ export function FloorHud() {
                       e.preventDefault();
                       handleVerifyCustomerPhone(phoneInput);
                     }}
-                    className="flex border border-[#262626] bg-[#0A0A0A]"
+                    className="flex border border-[#262626] bg-[#111111]"
                   >
                     <input
                       type="text"
@@ -2258,37 +2958,38 @@ export function FloorHud() {
                       value={phoneInput}
                       onChange={(e) => setPhoneInput(e.target.value)}
                       placeholder={`LAST 4 DIGITS (${activeOrder.customerPhoneLast4})`}
-                      className="flex-1 bg-transparent px-3 py-1.5 font-mono text-xs tabular-nums text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
+                      className="flex-1 min-h-[46px] bg-transparent px-4 py-2.5 font-mono text-sm tabular-nums text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none"
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 border-l border-[#262626] font-mono text-[10px] font-bold uppercase tracking-[0.15em] text-[#00E676] cursor-pointer"
+                      className="min-h-[46px] px-5 py-2.5 border-l border-[#262626] font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-[#00E676] cursor-pointer"
                     >
                       VERIFY
                     </button>
                   </form>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.12em] text-zinc-500">
+                    <span>DEMO TRIGGERS:</span>
                     <button
                       type="button"
                       onClick={() =>
                         handleVerifyCustomerPhone(activeOrder.customerPhoneLast4)
                       }
-                      className="border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#F5F5F5] cursor-pointer"
+                      className="hover:text-zinc-200 underline cursor-pointer"
                     >
-                      SIMULATE VALID PHONE
+                      [ SIMULATE VALID PHONE ]
                     </button>
                     <button
                       type="button"
                       onClick={() => handleVerifyCustomerPhone("0000")}
-                      className="border border-[#FF3B30]/60 bg-[#0A0A0A] hover:border-[#FF3B30] px-2 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#FF3B30] cursor-pointer"
+                      className="hover:text-[#FF3B30] underline cursor-pointer"
                     >
-                      SIMULATE WRONG PHONE
+                      [ SIMULATE WRONG PHONE ]
                     </button>
                   </div>
 
                   {phoneMismatchError && (
-                    <div className="border border-[#FF3B30] bg-[#0A0A0A] px-2.5 py-1.5 font-mono text-[10px] uppercase text-[#FF3B30]">
+                    <div className="border border-[#FF3B30] bg-[#111111] px-2.5 py-1.5 font-mono text-[10px] uppercase text-[#FF3B30]">
                       {phoneMismatchError}
                     </div>
                   )}
@@ -2323,8 +3024,8 @@ export function FloorHud() {
                           }
                           className={`w-full border px-2.5 py-1.5 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-left cursor-pointer ${
                             checked
-                              ? "border-[#00E676] text-[#00E676] bg-[#0A0A0A]"
-                              : "border-[#262626] text-[#737373] bg-[#0A0A0A]"
+                              ? "border-[#00E676] text-[#00E676] bg-[#111111]"
+                              : "border-[#1F1F1F] text-[#737373] bg-[#0A0A0A]"
                           }`}
                         >
                           {checked ? (
@@ -2345,7 +3046,7 @@ export function FloorHud() {
                 storeRole === "dispenser" &&
                 activeOrder &&
                 !isCustomerHandoverStep && (
-                  <div className="pt-1 flex flex-wrap items-center gap-3">
+                  <div className="border-t border-[#1F1F1F] px-7 py-3 flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       onClick={() =>
@@ -2353,7 +3054,7 @@ export function FloorHud() {
                           `ELIGIBLE: ${activeOrder.orderId} COVERED UNDER 14-DAY RETURN & 1-YR ALIGNMENT WARRANTY`
                         )
                       }
-                      className="flex items-center gap-2 px-3 py-1.5 border border-[#262626] bg-[#111111] hover:border-[#00E676] font-mono text-[11px] uppercase tracking-[0.12em] text-[#F5F5F5] cursor-pointer"
+                      className="flex items-center gap-2 px-3 py-1.5 border border-[#1F1F1F] bg-[#111111] hover:border-[#00E676] font-mono text-[11px] uppercase tracking-[0.12em] text-[#F5F5F5] cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5 text-[#00E676]" />
                       <span>CHECK 14-DAY RETURN / 1-YR WARRANTY</span>
@@ -2365,77 +3066,17 @@ export function FloorHud() {
                     )}
                   </div>
                 )}
+
+              {!activeOrder && (
+                <div className="border-t border-[#1F1F1F] px-7 py-4 font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
+                  {copy.voiceHint}
+                </div>
+              )}
             </div>
-
-            {/* 1px Bordered Monospace Rx Spec Grid */}
-            {activeOrder ? (
-              <div className="border border-[#262626] bg-[#111111] shrink-0">
-                <div className="px-3 py-2 border-b border-[#262626] flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
-                  <span>
-                    OPTICAL RX{" "}
-                    {activeOrder.rxType ? `// ${activeOrder.rxType}` : "SPECIFICATION"}
-                  </span>
-                  <span className="text-[#F5F5F5] tabular-nums">
-                    PD: {activeOrder.rx.pd}
-                    {activeOrder.rx.left.add
-                      ? ` • ADD: ${activeOrder.rx.left.add}`
-                      : ""}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-5 border-b border-[#262626] font-mono text-[10px] uppercase tracking-[0.15em] text-[#737373]">
-                  <div className="p-2 border-r border-[#262626]">EYE</div>
-                  <div className="p-2 border-r border-[#262626]">SPH</div>
-                  <div className="p-2 border-r border-[#262626]">CYL</div>
-                  <div className="p-2 border-r border-[#262626]">AXIS</div>
-                  <div className="p-2">COATING</div>
-                </div>
-
-                <div className="grid grid-cols-5 border-b border-[#262626] font-mono text-xs tabular-nums">
-                  <div className="p-2 border-r border-[#262626] text-[#737373] font-bold">
-                    OS [L]
-                  </div>
-                  <div className="p-2 border-r border-[#262626] text-[#F5F5F5]">
-                    {activeOrder.rx.left.sph}
-                  </div>
-                  <div className="p-2 border-r border-[#262626] text-[#F5F5F5]">
-                    {activeOrder.rx.left.cyl}
-                  </div>
-                  <div className="p-2 border-r border-[#262626] text-[#F5F5F5]">
-                    {activeOrder.rx.left.axis}
-                  </div>
-                  <div className="p-2 text-[#F5F5F5] text-[10px] truncate">
-                    {activeOrder.rx.left.coating}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-5 font-mono text-xs tabular-nums">
-                  <div className="p-2 border-r border-[#262626] text-[#737373] font-bold">
-                    OD [R]
-                  </div>
-                  <div className="p-2 border-r border-[#262626] text-[#F5F5F5]">
-                    {activeOrder.rx.right.sph}
-                  </div>
-                  <div className="p-2 border-r border-[#262626] text-[#F5F5F5]">
-                    {activeOrder.rx.right.cyl}
-                  </div>
-                  <div className="p-2 border-r border-[#262626] text-[#F5F5F5]">
-                    {activeOrder.rx.right.axis}
-                  </div>
-                  <div className="p-2 text-[#F5F5F5] text-[10px] truncate">
-                    {activeOrder.rx.right.coating}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="border border-[#262626] bg-[#111111] p-4 font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
-                VOICE: &quot;NEXT&quot; • &quot;BACK&quot; • &quot;VERIFY&quot; • &quot;DEFECT&quot; • &quot;HELP&quot; • &quot;REPEAT&quot; // KEYS: [SPACE] [N] [BACKSPACE]
-              </div>
-            )}
           </div>
 
-          {/* HARDWARE ACTION DOCK (NOT DONE [N] | MARK DONE [SPACE] or REQUEST SIGN-OFF) */}
-          <div className="h-[88px] shrink-0 border-t border-[#262626] grid grid-cols-2">
+          {/* HARDWARE ACTION DOCK (iPad-first 92px touch targets) */}
+          <div className="h-[92px] shrink-0 border-t border-[#1F1F1F] grid grid-cols-2">
             <button
               type="button"
               disabled={!activeOrder || isQuarantined}
@@ -2443,7 +3084,7 @@ export function FloorHud() {
               className="h-full border-r border-[#262626] bg-[#0A0A0A] text-[#FF3B30] hover:bg-[#161616] disabled:opacity-30 font-mono text-sm font-bold uppercase tracking-[0.15em] flex items-center justify-center gap-2 cursor-pointer transition-colors"
             >
               <AlertTriangle className="w-4 h-4" />
-              <span>NOT DONE [N]</span>
+              <span>{copy.notDoneBtn}</span>
             </button>
 
             {isSignoffStep && !signoffApprovedBy ? (
@@ -2454,22 +3095,115 @@ export function FloorHud() {
                 className="h-full bg-[#FFB300] text-[#0A0A0A] hover:bg-[#E09E00] disabled:opacity-50 font-mono text-sm font-bold uppercase tracking-[0.15em] flex items-center justify-center cursor-pointer transition-colors"
               >
                 {signoffPending
-                  ? "AWAITING SUPERVISOR SIGN-OFF..."
-                  : "REQUEST SUPERVISOR SIGN-OFF"}
+                  ? copy.awaitingSignoffBtn
+                  : copy.requestSignoffBtn}
               </button>
             ) : (
               <button
                 type="button"
                 disabled={!canAdvance}
                 onClick={handleMarkDone}
-                className="h-full bg-[#00E676] text-[#0A0A0A] hover:bg-[#00C864] disabled:opacity-30 disabled:cursor-not-allowed font-mono text-sm font-bold uppercase tracking-[0.15em] flex items-center justify-center cursor-pointer transition-colors"
+                className="h-full bg-[#00E676] text-[#0A0A0A] hover:bg-[#00C864] disabled:bg-[#161616] disabled:text-[#737373] disabled:cursor-not-allowed font-mono text-sm font-bold uppercase tracking-[0.15em] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
               >
-                {primaryActionLabel}
+                <span>{primaryActionLabel}</span>
+                {!canAdvance && dockLockReason && (
+                  <span className="text-[9px] font-normal tracking-[0.12em] text-[#FFB300]">
+                    {dockLockReason}
+                  </span>
+                )}
               </button>
             )}
           </div>
         </section>
       </main>
+
+      {/* CONTEXT-AWARE FLOOR COPILOT DRAWER */}
+      {copilotOpen && (
+        <div className="fixed inset-0 z-50 bg-[#0A0A0A]/80 flex justify-end">
+          <aside className="w-full max-w-[460px] h-full bg-[#111111] border-l border-[#262626] flex flex-col">
+            <div className="h-[48px] px-5 border-b border-[#262626] flex items-center justify-between">
+              <span className="font-mono text-xs font-bold uppercase tracking-[0.15em] text-[#00E676] flex items-center gap-2">
+                <Cpu className="w-3.5 h-3.5" />
+                FLOOR-OS AI COPILOT
+              </span>
+              <button
+                type="button"
+                onClick={() => setCopilotOpen(false)}
+                className="p-1 text-[#737373] hover:text-[#F5F5F5] cursor-pointer"
+                aria-label="Close AI Copilot"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-[#262626] bg-[#0A0A0A] font-mono text-[10px] uppercase tracking-[0.12em] text-[#737373] space-y-1">
+              <div>
+                CONTEXT: {activeOrder ? `${activeOrder.orderId} (${activeOrder.frameType})` : "STANDBY"}
+              </div>
+              <div>
+                STEP: {currentNode?.title ?? "NONE"} {"//"} MODE: {mode.toUpperCase()}
+              </div>
+            </div>
+
+            <div className="flex-1 p-5 overflow-y-auto space-y-4">
+              <div className="space-y-1.5">
+                <div className="font-mono text-[10px] uppercase tracking-[0.15em] text-[#737373]">
+                  QUICK CONTEXT PROMPTS:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    "Safe heater temp for this frame?",
+                    "Why is this lens index/coating needed?",
+                    "Key tolerance risks on this step?",
+                  ].map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => setCopilotQuestion(q)}
+                      className="px-2 py-1 border border-[#262626] bg-[#0A0A0A] hover:border-[#00E676] font-mono text-[10px] text-[#F5F5F5] cursor-pointer text-left"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {copilotAnswer && (
+                <div className="border border-[#00E676] bg-[#0A0A0A] p-4 space-y-2.5">
+                  <div className="font-mono text-xs font-bold uppercase tracking-[0.12em] text-[#00E676]">
+                    {copilotAnswer.summary}
+                  </div>
+                  <ul className="space-y-1.5 font-mono text-xs text-[#F5F5F5] list-disc list-inside">
+                    {copilotAnswer.bullets.map((b, i) => (
+                      <li key={i}>{b}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleAskCopilot}
+              className="p-4 border-t border-[#262626] bg-[#0A0A0A] flex gap-2"
+            >
+              <input
+                type="text"
+                value={copilotQuestion}
+                onChange={(e) => setCopilotQuestion(e.target.value)}
+                placeholder="ASK ABOUT RX, FRAME, OR TOLERANCE..."
+                className="flex-1 bg-[#111111] border border-[#262626] px-3 py-2 font-mono text-xs text-[#F5F5F5] placeholder:text-[#525252] focus:outline-none focus:border-[#00E676]"
+              />
+              <button
+                type="submit"
+                disabled={copilotLoading || !copilotQuestion.trim()}
+                className="px-4 py-2 bg-[#00E676] text-[#0A0A0A] font-mono text-[11px] font-bold uppercase tracking-[0.12em] disabled:opacity-40 cursor-pointer"
+              >
+                {copilotLoading ? "..." : "ASK"}
+              </button>
+            </form>
+          </aside>
+        </div>
+      )}
 
       {/* STANDARDS & REFERENCE DOCS OVERLAY */}
       {docsModalOpen && currentNode && (
@@ -2504,6 +3238,7 @@ export function FloorHud() {
                             : "border-[#00E676]"
                         }`}
                       >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={img.dataUrl}
                           alt={img.label}
