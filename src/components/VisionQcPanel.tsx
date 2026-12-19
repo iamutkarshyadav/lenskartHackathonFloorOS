@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Camera } from "lucide-react";
 import { OrderPayload, QcResult } from "@/types/workflow";
+import { AiTraceRecord, appendStoredAiTrace } from "@/lib/aiTrace";
+import { broadcastFloorMessage } from "@/lib/broadcast";
 
 interface VisionQcPanelProps {
   order: OrderPayload;
@@ -111,7 +113,18 @@ export function VisionQcPanel({
         }),
       });
 
-      const data = await res.json();
+      const data = (await res.json()) as {
+        passed?: boolean;
+        confidence?: number;
+        detectedIssues?: string[];
+        nextInstruction?: string;
+        error?: string;
+        _trace?: AiTraceRecord;
+      };
+      if (data._trace) {
+        appendStoredAiTrace(data._trace);
+        broadcastFloorMessage({ type: "AI_TRACE_LOGGED", payload: data._trace });
+      }
       if (!res.ok) {
         throw new Error(data.error || "Vision QC API error");
       }

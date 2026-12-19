@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ExceptionResolution } from "@/types/workflow";
 import { getOpenAIClient, safeParseJson } from "@/lib/openai";
+import { buildAiTrace } from "@/lib/aiTrace";
 
 function buildOfflineFallback(
   issueDescription: string,
@@ -11,7 +12,10 @@ function buildOfflineFallback(
     lower.includes("crack") ||
     lower.includes("chip") ||
     lower.includes("wrong") ||
-    lower.includes("broken");
+    lower.includes("broken") ||
+    lower.includes("toot") ||
+    lower.includes("scratch") ||
+    lower.includes("galat");
 
   if (isCritical) {
     return {
@@ -43,6 +47,7 @@ function buildOfflineFallback(
 }
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   let body: {
     orderId?: string;
     mode?: string;
@@ -69,6 +74,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ...buildOfflineFallback(issueDescription, body.frameModel),
         fallback: true,
+        _trace: buildAiTrace({
+          route: "/api/resolve-exception",
+          model: "offline-fallback",
+          startedAt,
+          guardStatus: "FALLBACK",
+          summary: "Offline SOP fallback",
+        }),
       });
     }
 
@@ -103,7 +115,18 @@ Return ONLY strict JSON with this exact shape:
     const raw = completion.choices[0]?.message?.content;
     const fallback = buildOfflineFallback(issueDescription, body.frameModel);
     const parsed = safeParseJson<ExceptionResolution>(raw, fallback);
-    return NextResponse.json(parsed);
+    return NextResponse.json({
+      ...parsed,
+      _trace: buildAiTrace({
+        route: "/api/resolve-exception",
+        model: "gpt-4o-mini",
+        startedAt,
+        promptTokens: completion.usage?.prompt_tokens,
+        completionTokens: completion.usage?.completion_tokens,
+        guardStatus: "PASSED",
+        summary: parsed.actionTitle,
+      }),
+    });
   } catch {
     return NextResponse.json({
       ...buildOfflineFallback(
@@ -111,6 +134,13 @@ Return ONLY strict JSON with this exact shape:
         body.frameModel
       ),
       fallback: true,
+      _trace: buildAiTrace({
+        route: "/api/resolve-exception",
+        model: "offline-fallback",
+        startedAt,
+        guardStatus: "FALLBACK",
+        summary: "Runtime fallback",
+      }),
     });
   }
 }

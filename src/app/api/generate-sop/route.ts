@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SopDefinition, SopStepNode } from "@/types/workflow";
 import { getOpenAIClient, safeParseJson } from "@/lib/openai";
+import { buildAiTrace } from "@/lib/aiTrace";
 
 function normalizeGeneratedSop(
   raw: Partial<SopDefinition>,
@@ -80,6 +81,7 @@ function normalizeGeneratedSop(
 }
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   let promptText = "";
   try {
     const body = (await req.json()) as { prompt?: string };
@@ -97,6 +99,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ...normalizeGeneratedSop({}, promptText),
         fallback: true,
+        _trace: buildAiTrace({
+          route: "/api/generate-sop",
+          model: "offline-fallback",
+          startedAt,
+          guardStatus: "FALLBACK",
+          summary: "Offline SOP template",
+        }),
       });
     }
 
@@ -139,11 +148,29 @@ Return ONLY strict JSON.`;
     const rawText = completion.choices[0]?.message?.content;
     const parsed = safeParseJson<Partial<SopDefinition>>(rawText, {});
     const normalized = normalizeGeneratedSop(parsed, promptText);
-    return NextResponse.json(normalized);
+    return NextResponse.json({
+      ...normalized,
+      _trace: buildAiTrace({
+        route: "/api/generate-sop",
+        model: "gpt-4o-mini",
+        startedAt,
+        promptTokens: completion.usage?.prompt_tokens,
+        completionTokens: completion.usage?.completion_tokens,
+        guardStatus: "PASSED",
+        summary: normalized.name,
+      }),
+    });
   } catch {
     return NextResponse.json({
       ...normalizeGeneratedSop({}, promptText || "Custom Standard"),
       fallback: true,
+      _trace: buildAiTrace({
+        route: "/api/generate-sop",
+        model: "offline-fallback",
+        startedAt,
+        guardStatus: "FALLBACK",
+        summary: "Timeout fallback",
+      }),
     });
   }
 }

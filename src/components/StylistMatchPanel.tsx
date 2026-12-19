@@ -9,6 +9,7 @@ import {
   evaluateRxCompatibility,
   getLensUpgradeCue,
 } from "@/data/storeCatalog";
+import { resolveStoreNextStep } from "@/lib/floorEngine";
 
 interface StylistMatchPanelProps {
   tokens: CustomerToken[];
@@ -36,6 +37,9 @@ export function StylistMatchPanel({
   const selectedFrame =
     STORE_FRAME_CATALOG.find((f) => f.frameId === selectedFrameId) ??
     STORE_FRAME_CATALOG[0];
+  const stockResolution = activeToken
+    ? resolveStoreNextStep(activeToken, STORE_FRAME_CATALOG, selectedFrame.frameId)
+    : null;
 
   return (
     <div className="w-full h-full bg-[#0A0A0A] flex flex-col justify-between select-none overflow-hidden">
@@ -95,10 +99,29 @@ export function StylistMatchPanel({
           </div>
         </div>
 
-        {/* Active Token Lens Upgrade Cue */}
-        {activeToken ? (
-          <div className="border border-[#FFB300] bg-[#111111] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[#FFB300]">
-            LENS CUE [{activeToken.tokenId}]: {getLensUpgradeCue(activeToken)}
+        {/* Active Token Lens Upgrade & Out-of-Stock Substitution Cue */}
+        {activeToken && stockResolution ? (
+          <div className="space-y-2">
+            <div className="border border-[#FFB300] bg-[#111111] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[#FFB300]">
+              LENS CUE [{activeToken.tokenId}]: {getLensUpgradeCue(activeToken)}
+            </div>
+            {(!stockResolution.isAvailable || !stockResolution.isRxCompatible) &&
+              stockResolution.recommendedSubstitute && (
+                <div className="border border-[#00E676] bg-[#111111] px-4 py-2.5 flex items-center justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[#00E676]">
+                  <span>{stockResolution.nextStepInstruction}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedFrameId(
+                        stockResolution.recommendedSubstitute!.frameId
+                      )
+                    }
+                    className="px-2.5 py-1 bg-[#00E676] text-[#0A0A0A] font-bold text-[10px] cursor-pointer shrink-0"
+                  >
+                    SWITCH TO SUBSTITUTE
+                  </button>
+                </div>
+              )}
           </div>
         ) : (
           <div className="border border-[#262626] bg-[#111111] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[#737373]">
@@ -131,12 +154,18 @@ export function StylistMatchPanel({
                   </span>
                   <span
                     className={`px-1.5 py-0.5 border font-mono text-[9px] font-bold uppercase ${
-                      compat.compatible
+                      frame.stockCount <= 0
+                        ? "border-[#FF3B30]/70 text-[#FF3B30]"
+                        : compat.compatible
                         ? "border-[#00E676]/60 text-[#00E676]"
                         : "border-[#FF3B30]/70 text-[#FF3B30]"
                     }`}
                   >
-                    {compat.compatible ? "✓ RX-SAFE" : "✕ INCOMPATIBLE"}
+                    {frame.stockCount <= 0
+                      ? "OUT OF STOCK"
+                      : compat.compatible
+                      ? `✓ RX-SAFE (${frame.stockCount})`
+                      : "✕ INCOMPATIBLE"}
                   </span>
                 </div>
 

@@ -9,6 +9,7 @@ export interface StoreFrameItem {
   color: string;
   maxRecommendedSph: number;
   priceInr: number;
+  stockCount: number;
 }
 
 export const STORE_FRAME_CATALOG: StoreFrameItem[] = [
@@ -21,6 +22,7 @@ export const STORE_FRAME_CATALOG: StoreFrameItem[] = [
     color: "Matte Obsidian",
     maxRecommendedSph: 8.0,
     priceInr: 1999,
+    stockCount: 6,
   },
   {
     frameId: "FRM-HS-204",
@@ -31,6 +33,7 @@ export const STORE_FRAME_CATALOG: StoreFrameItem[] = [
     color: "Deep Graphite",
     maxRecommendedSph: 6.5,
     priceInr: 2499,
+    stockCount: 4,
   },
   {
     frameId: "FRM-AF-309",
@@ -41,6 +44,7 @@ export const STORE_FRAME_CATALOG: StoreFrameItem[] = [
     color: "Matte Slate",
     maxRecommendedSph: 4.0,
     priceInr: 2999,
+    stockCount: 0,
   },
   {
     frameId: "FRM-JJ-412",
@@ -51,6 +55,7 @@ export const STORE_FRAME_CATALOG: StoreFrameItem[] = [
     color: "Brushed Gunmetal",
     maxRecommendedSph: 3.0,
     priceInr: 4999,
+    stockCount: 2,
   },
 ];
 

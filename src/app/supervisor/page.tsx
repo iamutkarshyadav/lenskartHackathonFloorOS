@@ -52,6 +52,12 @@ import {
   UserBadgeControls,
   useCurrentUser,
 } from "@/components/UserBadgeControls";
+import {
+  AiTraceRecord,
+  appendStoredAiTrace,
+  readStoredAiTraces,
+} from "@/lib/aiTrace";
+import type { EvalCaseResult } from "@/app/api/evals/route";
 
 function makeEventId(prefix: string): string {
   return `${prefix}-${Date.now()}`;
@@ -100,6 +106,15 @@ export default function SupervisorPage() {
     rootCauseSignal: string;
     recommendedAction: string;
   } | null>(null);
+  const [aiTraces, setAiTraces] = useState<AiTraceRecord[]>([]);
+  const [evalRunning, setEvalRunning] = useState(false);
+  const [evalReport, setEvalReport] = useState<{
+    passedCount: number;
+    totalCases: number;
+    passRatePct: number;
+    totalLatencyMs: number;
+    cases: EvalCaseResult[];
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -113,6 +128,7 @@ export default function SupervisorPage() {
       setActiveOrderState(readActiveOrderState());
       setStationStates(readStationStates());
       setTrackedOrders(readTrackedOrders());
+      setAiTraces(readStoredAiTraces());
 
       void hydrateEventsFromDb().then((merged) => {
         if (active) setEvents(merged);
@@ -179,6 +195,11 @@ export default function SupervisorPage() {
             (r) => r.order.orderId !== data.payload.order.orderId
           );
           return [data.payload, ...filtered];
+        });
+      } else if (data.type === "AI_TRACE_LOGGED") {
+        setAiTraces((prev) => {
+          if (prev.some((t) => t.id === data.payload.id)) return prev;
+          return [data.payload, ...prev].slice(0, 50);
         });
       } else if (data.type === "RESET_LOGS") {
         setEvents([]);
@@ -425,7 +446,11 @@ export default function SupervisorPage() {
         rootCauseSignal?: string;
         recommendedAction?: string;
         error?: string;
+        _trace?: AiTraceRecord;
       };
+      if (data._trace) {
+        setAiTraces(appendStoredAiTrace(data._trace));
+      }
       if (!res.ok) throw new Error(data.error || "Analysis failed");
       setShiftInsight({
         primaryBottleneck: data.primaryBottleneck || "N/A",
@@ -441,6 +466,20 @@ export default function SupervisorPage() {
       });
     } finally {
       setShiftInsightLoading(false);
+    }
+  };
+
+  const handleRunEvalSuite = async () => {
+    if (evalRunning) return;
+    setEvalRunning(true);
+    try {
+      const res = await fetch("/api/evals", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setEvalReport(data);
+      }
+    } finally {
+      setEvalRunning(false);
     }
   };
 
@@ -1271,6 +1310,158 @@ export default function SupervisorPage() {
                     {shiftInsight.recommendedAction}
                   </div>
                 </div>
+              </div>
+            )}
+          </section>
+
+          {/* LIVE AI TRACE, UNIT ECONOMICS & EVAL HARNESS */}
+          <section className="border-b border-[#1F1F1F] bg-[#0A0A0A] px-6 py-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 font-mono text-[11px] uppercase tracking-[0.15em]">
+                <span className="text-[#F5F5F5] font-bold">
+                  AI TRACE, UNIT ECONOMICS &amp; EVAL HARNESS
+                </span>
+                <span className="text-[#737373]">
+                  POKA-YOKE FAST-PATH: 0ms / $0.00
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={evalRunning}
+                onClick={handleRunEvalSuite}
+                className="px-3.5 py-1.5 border border-[#00E676] bg-[#111111] text-[#00E676] hover:bg-[#00E676] hover:text-[#0A0A0A] disabled:opacity-50 font-mono text-[10px] font-bold uppercase tracking-[0.15em] cursor-pointer transition-colors"
+              >
+                {evalRunning ? "RUNNING EVALS..." : "RUN LIVE EVAL SUITE (5 CASES)"}
+              </button>
+            </div>
+
+            {/* Unit Economics Strip */}
+            {(() => {
+              const totalCost = aiTraces.reduce(
+                (acc, t) => acc + t.estimatedCostUsd,
+                0
+              );
+              const avgLatency =
+                aiTraces.length > 0
+                  ? Math.round(
+                      aiTraces.reduce((acc, t) => acc + t.latencyMs, 0) /
+                        aiTraces.length
+                    )
+                  : 0;
+              return (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono">
+                  <div className="border border-[#1F1F1F] bg-[#111111] p-3">
+                    <div className="text-[9px] uppercase tracking-[0.14em] text-[#737373]">
+                      AI CALLS TRACED
+                    </div>
+                    <div className="text-lg font-bold text-[#F5F5F5] tabular-nums mt-1">
+                      {aiTraces.length}
+                    </div>
+                  </div>
+                  <div className="border border-[#1F1F1F] bg-[#111111] p-3">
+                    <div className="text-[9px] uppercase tracking-[0.14em] text-[#737373]">
+                      AVG LLM LATENCY
+                    </div>
+                    <div className="text-lg font-bold text-[#00E676] tabular-nums mt-1">
+                      {avgLatency}ms
+                    </div>
+                  </div>
+                  <div className="border border-[#1F1F1F] bg-[#111111] p-3">
+                    <div className="text-[9px] uppercase tracking-[0.14em] text-[#737373]">
+                      TOTAL AI SPEND
+                    </div>
+                    <div className="text-lg font-bold text-[#00E676] tabular-nums mt-1">
+                      ${totalCost.toFixed(5)}
+                    </div>
+                  </div>
+                  <div className="border border-[#1F1F1F] bg-[#111111] p-3">
+                    <div className="text-[9px] uppercase tracking-[0.14em] text-[#737373]">
+                      DETERMINISTIC GUARD HITS
+                    </div>
+                    <div className="text-lg font-bold text-[#FFB300] tabular-nums mt-1">
+                      {kpis.errorsPrevented} ($0.00)
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Eval Harness Output */}
+            {evalReport && (
+              <div className="border border-[#00E676]/60 bg-[#111111] p-4 space-y-2.5 font-mono">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-[0.14em]">
+                  <span className="text-[#00E676]">
+                    EVAL HARNESS: {evalReport.passedCount} / {evalReport.totalCases} PASSED ({evalReport.passRatePct}%)
+                  </span>
+                  <span className="text-[#737373] tabular-nums">
+                    {evalReport.totalLatencyMs}ms TOTAL
+                  </span>
+                </div>
+                <div className="divide-y divide-[#1F1F1F] border-t border-[#1F1F1F]">
+                  {evalReport.cases.map((c) => (
+                    <div
+                      key={c.id}
+                      className="py-2 flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`px-1.5 py-0.5 border font-bold ${
+                            c.passed
+                              ? "border-[#00E676] text-[#00E676]"
+                              : "border-[#FF3B30] text-[#FF3B30]"
+                          }`}
+                        >
+                          {c.passed ? "PASS" : "FAIL"}
+                        </span>
+                        <span className="text-[#F5F5F5] font-bold">
+                          {c.id} {"//"} {c.name}
+                        </span>
+                        <span className="text-[#737373]">[{c.rubricTarget}]</span>
+                      </div>
+                      <span className="text-[#A1A1AA]">
+                        {c.detail} ({c.latencyMs}ms)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Recent AI Traces */}
+            {aiTraces.length > 0 && (
+              <div className="border border-[#1F1F1F] bg-[#111111] divide-y divide-[#1F1F1F] font-mono text-[10px]">
+                {aiTraces.slice(0, 5).map((tr) => (
+                  <div
+                    key={tr.id}
+                    className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="text-[#737373] tabular-nums">
+                        {formatIsoTime(tr.timestamp)}
+                      </span>
+                      <span className="text-[#F5F5F5] font-bold">{tr.route}</span>
+                      <span className="text-[#737373]">{tr.model}</span>
+                    </div>
+                    <div className="flex items-center gap-3 tabular-nums">
+                      <span className="text-[#A1A1AA]">
+                        {tr.promptTokens}+{tr.completionTokens} tok
+                      </span>
+                      <span className="text-[#00E676]">
+                        ${tr.estimatedCostUsd.toFixed(6)}
+                      </span>
+                      <span className="text-[#F5F5F5]">{tr.latencyMs}ms</span>
+                      <span
+                        className={`px-1.5 py-0.5 border font-bold ${
+                          tr.guardStatus === "PASSED"
+                            ? "border-[#00E676]/60 text-[#00E676]"
+                            : "border-[#FFB300]/60 text-[#FFB300]"
+                        }`}
+                      >
+                        {tr.guardStatus}
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </section>

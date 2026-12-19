@@ -75,6 +75,7 @@ import {
   upsertTrackedOrder,
 } from "@/lib/broadcast";
 import { playSfx } from "@/lib/audio";
+import { AiTraceRecord, appendStoredAiTrace } from "@/lib/aiTrace";
 import { Locale, getHudCopy, getLocalizedStepText } from "@/data/i18n";
 import { MOCK_WALKIN_TOKENS, StoreFrameItem } from "@/data/storeCatalog";
 import { useVoiceCommands, VoiceAction } from "@/hooks/useVoiceCommands";
@@ -1467,7 +1468,12 @@ export function FloorHud() {
         summary?: string;
         bullets?: string[];
         error?: string;
+        _trace?: AiTraceRecord;
       };
+      if (data._trace) {
+        appendStoredAiTrace(data._trace);
+        broadcastFloorMessage({ type: "AI_TRACE_LOGGED", payload: data._trace });
+      }
       if (!res.ok) {
         throw new Error(data.error || "Copilot request failed");
       }
@@ -1508,7 +1514,13 @@ export function FloorHud() {
           issueDescription: aiIssueInput.trim(),
         }),
       });
-      const data = (await res.json()) as ExceptionResolution;
+      const data = (await res.json()) as ExceptionResolution & {
+        _trace?: AiTraceRecord;
+      };
+      if (data._trace) {
+        appendStoredAiTrace(data._trace);
+        broadcastFloorMessage({ type: "AI_TRACE_LOGGED", payload: data._trace });
+      }
       setAiResolution(data);
     } catch {
       setAiResolution({

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Eye, Send } from "lucide-react";
 import { CustomerToken } from "@/types/workflow";
+import { validateClinicalRx } from "@/lib/floorEngine";
 
 interface OptometristRxPanelProps {
   onPublishRx: (token: CustomerToken) => void;
@@ -27,6 +28,7 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
   const [rightAdd, setRightAdd] = useState("+1.75");
 
   const [publishedBanner, setPublishedBanner] = useState<string | null>(null);
+  const [rxErrors, setRxErrors] = useState<string[]>([]);
 
   const applyPreset = (preset: "HIGH_MYOPIA" | "ASTIGMATISM" | "PROGRESSIVE") => {
     if (preset === "HIGH_MYOPIA") {
@@ -69,6 +71,32 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
         ? "1.67 HIGH-INDEX AR"
         : "HYDRO-AR + BLU-CUT";
 
+    const rxPayload = {
+      left: {
+        sph: leftSph.trim(),
+        cyl: leftCyl.trim(),
+        axis: leftAxis.trim(),
+        add: lensType === "PROGRESSIVE" ? leftAdd.trim() : undefined,
+        coating,
+      },
+      right: {
+        sph: rightSph.trim(),
+        cyl: rightCyl.trim(),
+        axis: rightAxis.trim(),
+        add: lensType === "PROGRESSIVE" ? rightAdd.trim() : undefined,
+        coating,
+      },
+      pd: pd.trim(),
+    };
+
+    const clinicalCheck = validateClinicalRx(rxPayload);
+    if (!clinicalCheck.valid) {
+      setRxErrors(clinicalCheck.errors);
+      setPublishedBanner(null);
+      return;
+    }
+    setRxErrors([]);
+
     const payload: CustomerToken = {
       tokenId: cleanToken,
       customerName: customerName.trim().toUpperCase() || "WALK-IN GUEST",
@@ -76,23 +104,7 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
       lensType,
       source: "optometrist",
       status: "WAITING",
-      rx: {
-        left: {
-          sph: leftSph.trim(),
-          cyl: leftCyl.trim(),
-          axis: leftAxis.trim(),
-          add: lensType === "PROGRESSIVE" ? leftAdd.trim() : undefined,
-          coating,
-        },
-        right: {
-          sph: rightSph.trim(),
-          cyl: rightCyl.trim(),
-          axis: rightAxis.trim(),
-          add: lensType === "PROGRESSIVE" ? rightAdd.trim() : undefined,
-          coating,
-        },
-        pd: pd.trim(),
-      },
+      rx: rxPayload,
     };
 
     onPublishRx(payload);
@@ -298,6 +310,15 @@ export function OptometristRxPanel({ onPublishRx }: OptometristRxPanelProps) {
             </div>
           </div>
         </div>
+
+        {rxErrors.length > 0 && (
+          <div className="border-2 border-[#FF3B30] bg-[#111111] px-4 py-3 space-y-1 font-mono text-[11px] uppercase text-[#FF3B30]">
+            <div className="font-bold">CLINICAL RX GUARD // BLOCKED PRE-COMMIT</div>
+            {rxErrors.map((err) => (
+              <div key={err}>• {err}</div>
+            ))}
+          </div>
+        )}
 
         {publishedBanner && (
           <div className="border border-[#00E676] bg-[#111111] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.15em] text-[#00E676]">

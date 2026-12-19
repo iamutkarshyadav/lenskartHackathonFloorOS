@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOpenAIClient, safeParseJson } from "@/lib/openai";
+import { buildAiTrace } from "@/lib/aiTrace";
 import { QcResult } from "@/types/workflow";
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const body = (await req.json()) as {
       imageBase64?: string;
@@ -29,7 +31,14 @@ export async function POST(req: NextRequest) {
         nextInstruction:
           "Use Shift+P (PASS) or Shift+F (FAIL) fail-safe to complete QC gate.",
         fallback: true,
-      } satisfies QcResult & { fallback: boolean });
+        _trace: buildAiTrace({
+          route: "/api/qc-verify",
+          model: "offline-fallback",
+          startedAt,
+          guardStatus: "FALLBACK",
+          summary: "No API key",
+        }),
+      });
     }
 
     const dataUrl = body.imageBase64.startsWith("data:")
@@ -80,7 +89,18 @@ Respond ONLY with strict JSON: { "passed": boolean, "confidence": number (0..1),
     };
 
     const parsed = safeParseJson<QcResult>(rawText, fallback);
-    return NextResponse.json(parsed);
+    return NextResponse.json({
+      ...parsed,
+      _trace: buildAiTrace({
+        route: "/api/qc-verify",
+        model: "gpt-4o-mini",
+        startedAt,
+        promptTokens: completion.usage?.prompt_tokens,
+        completionTokens: completion.usage?.completion_tokens,
+        guardStatus: "PASSED",
+        summary: parsed.passed ? "QC_PASS" : "QC_FAIL",
+      }),
+    });
   } catch {
     return NextResponse.json({
       passed: false,
@@ -89,6 +109,13 @@ Respond ONLY with strict JSON: { "passed": boolean, "confidence": number (0..1),
       nextInstruction:
         "Re-capture frame or use Shift+P (PASS) / Shift+F (FAIL) fail-safe.",
       fallback: true,
-    } satisfies QcResult & { fallback: boolean });
+      _trace: buildAiTrace({
+        route: "/api/qc-verify",
+        model: "offline-fallback",
+        startedAt,
+        guardStatus: "FALLBACK",
+        summary: "Timeout fallback",
+      }),
+    });
   }
 }

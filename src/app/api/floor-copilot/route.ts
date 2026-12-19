@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOpenAIClient, safeParseJson } from "@/lib/openai";
+import { buildContextGraphSlice } from "@/lib/floorEngine";
+import { buildAiTrace } from "@/lib/aiTrace";
+import { OrderPayload, SopStepNode } from "@/types/workflow";
 
 interface CopilotResponse {
   summary: string;
@@ -18,13 +21,14 @@ const OFFLINE_COPILOT_FALLBACK: CopilotResponse = {
 };
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const body = (await req.json()) as {
       question?: string;
       mode?: string;
       role?: string;
-      order?: unknown;
-      currentStep?: unknown;
+      order?: OrderPayload | null;
+      currentStep?: SopStepNode | null;
       activeLock?: string | null;
     };
 
@@ -38,16 +42,28 @@ export async function POST(req: NextRequest) {
 
     const client = getOpenAIClient();
     if (!client) {
-      return NextResponse.json(OFFLINE_COPILOT_FALLBACK);
+      return NextResponse.json({
+        ...OFFLINE_COPILOT_FALLBACK,
+        _trace: buildAiTrace({
+          route: "/api/floor-copilot",
+          model: "offline-fallback",
+          startedAt,
+          guardStatus: "FALLBACK",
+          summary: "No OPENAI_API_KEY configured",
+        }),
+      });
     }
 
-    const prompt = `You are Lenskart FloorOS Copilot, a precision optical engineering & retail assistant for eyewear technicians and store staff.
-Live Station Context:
-- Mode: ${body.mode ?? "factory"} (Role: ${body.role ?? "technician"})
-- Active Order: ${JSON.stringify(body.order ?? null)}
-- Current Step: ${JSON.stringify(body.currentStep ?? null)}
-- Active Interlock/Breach: ${body.activeLock ?? "None"}
+    const contextSlice = buildContextGraphSlice({
+      mode: body.mode ?? "factory",
+      role: body.role ?? "technician",
+      order: body.order ?? null,
+      currentStep: body.currentStep ?? null,
+      activeLock: body.activeLock ?? null,
+    });
 
+    const prompt = `You are Lenskart FloorOS Copilot, a precision optical engineering & retail assistant for eyewear technicians and store staff.
+Context Graph Slice: ${JSON.stringify(contextSlice)}
 Staff Question: "${question}"
 
 Respond ONLY with strict JSON:
@@ -74,8 +90,28 @@ Respond ONLY with strict JSON:
       ],
     });
 
-    return NextResponse.json(parsed);
+    return NextResponse.json({
+      ...parsed,
+      _trace: buildAiTrace({
+        route: "/api/floor-copilot",
+        model: "gpt-4o-mini",
+        startedAt,
+        promptTokens: completion.usage?.prompt_tokens,
+        completionTokens: completion.usage?.completion_tokens,
+        guardStatus: "PASSED",
+        summary: parsed.summary,
+      }),
+    });
   } catch {
-    return NextResponse.json(OFFLINE_COPILOT_FALLBACK);
+    return NextResponse.json({
+      ...OFFLINE_COPILOT_FALLBACK,
+      _trace: buildAiTrace({
+        route: "/api/floor-copilot",
+        model: "offline-fallback",
+        startedAt,
+        guardStatus: "FALLBACK",
+        summary: "Timeout or runtime fallback",
+      }),
+    });
   }
 }

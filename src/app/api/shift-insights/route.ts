@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOpenAIClient, safeParseJson } from "@/lib/openai";
+import { buildAiTrace } from "@/lib/aiTrace";
 
 interface ShiftInsightsResponse {
   primaryBottleneck: string;
@@ -19,6 +20,7 @@ const OFFLINE_SHIFT_INSIGHTS_FALLBACK: ShiftInsightsResponse = {
 };
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const body = (await req.json()) as {
       kpis?: unknown;
@@ -29,7 +31,16 @@ export async function POST(req: NextRequest) {
 
     const client = getOpenAIClient();
     if (!client) {
-      return NextResponse.json(OFFLINE_SHIFT_INSIGHTS_FALLBACK);
+      return NextResponse.json({
+        ...OFFLINE_SHIFT_INSIGHTS_FALLBACK,
+        _trace: buildAiTrace({
+          route: "/api/shift-insights",
+          model: "offline-fallback",
+          startedAt,
+          guardStatus: "FALLBACK",
+          summary: "Offline brief",
+        }),
+      });
     }
 
     const prompt = `You are Lenskart FloorOS Shift Intelligence. Analyze this live factory/store shift telemetry and return concise operational insights.
@@ -63,8 +74,28 @@ Return ONLY strict JSON:
       recommendedAction: "Maintain current SOP tolerances and station cadence.",
     });
 
-    return NextResponse.json(parsed);
+    return NextResponse.json({
+      ...parsed,
+      _trace: buildAiTrace({
+        route: "/api/shift-insights",
+        model: "gpt-4o-mini",
+        startedAt,
+        promptTokens: completion.usage?.prompt_tokens,
+        completionTokens: completion.usage?.completion_tokens,
+        guardStatus: "PASSED",
+        summary: parsed.primaryBottleneck.slice(0, 48),
+      }),
+    });
   } catch {
-    return NextResponse.json(OFFLINE_SHIFT_INSIGHTS_FALLBACK);
+    return NextResponse.json({
+      ...OFFLINE_SHIFT_INSIGHTS_FALLBACK,
+      _trace: buildAiTrace({
+        route: "/api/shift-insights",
+        model: "offline-fallback",
+        startedAt,
+        guardStatus: "FALLBACK",
+        summary: "Timeout fallback",
+      }),
+    });
   }
 }

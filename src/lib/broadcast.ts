@@ -17,6 +17,7 @@ import {
   TrackedOrderRecord,
 } from "@/types/workflow";
 import { createInitialDemoEvents } from "@/data/mockTelemetry";
+import { AiTraceRecord } from "@/lib/aiTrace";
 
 export const BROADCAST_CHANNEL_NAME = "lenskart-floor-os";
 export const EVENTS_STORAGE_KEY = "lenskart-floor-os:events";
@@ -57,6 +58,7 @@ export type FloorOsMessage =
       payload: { requestId: string; orderId: string; stepId: string; approvedBy: string };
     }
   | { type: "STATION_HEARTBEAT"; payload: StationHealthPayload }
+  | { type: "AI_TRACE_LOGGED"; payload: AiTraceRecord }
   | RxHandoffEvent
   | SopOverrideEvent
   | ReworkApprovalEvent;
