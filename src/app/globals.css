@@ -1,26 +1,67 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg-canvas: #0A0A0A;
+  --bg-surface: #111111;
+  --bg-elevated: #161616;
+  --border-hairline: #262626;
+  --ink-primary: #F5F5F5;
+  --ink-muted: #737373;
+  --signal-green: #00E676;
+  --signal-amber: #FFB300;
+  --signal-red: #FF3B30;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--ink-primary);
+  --font-sans: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+* {
+  box-sizing: border-box;
+  border-radius: 0px;
+}
+
+html,
+body {
+  background-color: #0A0A0A;
+  color: #F5F5F5;
+  margin: 0;
+  padding: 0;
+}
+
+.cad-dot-grid {
+  background-color: #0A0A0A;
+  background-image: radial-gradient(#171717 1.25px, transparent 1.25px);
+  background-size: 24px 24px;
+}
+
+@keyframes schematic-pulse {
+  0%, 100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.55;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.animate-schematic-pulse {
+  animation: schematic-pulse 1.8s ease-in-out infinite;
+}
+
+/* Custom thin dark scrollbar for telemetry logs */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0A0A0A;
+}
+::-webkit-scrollbar-thumb {
+  background: #262626;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #404040;
 }

@@ -1,0 +1,202 @@
+"use client";
+
+import React, { useState } from "react";
+import { MapPin, CheckSquare } from "lucide-react";
+import { CustomerToken, OrderPayload } from "@/types/workflow";
+import {
+  STORE_FRAME_CATALOG,
+  StoreFrameItem,
+  evaluateRxCompatibility,
+  getLensUpgradeCue,
+} from "@/data/storeCatalog";
+
+interface StylistMatchPanelProps {
+  tokens: CustomerToken[];
+  activeToken: CustomerToken | null;
+  onSelectToken: (token: CustomerToken) => void;
+  onLockFrameToOrder: (token: CustomerToken, frame: StoreFrameItem) => void;
+}
+
+export function StylistMatchPanel({
+  tokens,
+  activeToken,
+  onSelectToken,
+  onLockFrameToOrder,
+}: StylistMatchPanelProps) {
+  const [selectedFrameId, setSelectedFrameId] = useState<string>(
+    STORE_FRAME_CATALOG[0].frameId
+  );
+
+  const selectedFrame =
+    STORE_FRAME_CATALOG.find((f) => f.frameId === selectedFrameId) ??
+    STORE_FRAME_CATALOG[0];
+
+  return (
+    <div className="w-full h-full bg-[#0A0A0A] flex flex-col justify-between select-none overflow-hidden">
+      {/* Header strip */}
+      <div className="px-5 pt-4 pb-3 border-b border-[#262626] flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373]">
+        <span className="flex items-center gap-2 text-[#F5F5F5]">
+          <MapPin className="w-3.5 h-3.5 text-[#00E676]" />
+          STYLIST // SHELF LOCATOR &amp; RX-SAFE MATCH
+        </span>
+        <span>QUEUE: {tokens.length} TOKENS</span>
+      </div>
+
+      {/* Main Split Content */}
+      <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto min-h-0">
+        {/* Incoming Optometrist / Walk-in Token Queue */}
+        <div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.15em] text-[#737373] mb-2">
+            INCOMING CUSTOMER TOKENS (OPTOMETRIST HANDOFF + WALK-IN)
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {tokens.slice(0, 6).map((t) => {
+              const isSelected = activeToken?.tokenId === t.tokenId;
+              return (
+                <button
+                  key={t.tokenId}
+                  type="button"
+                  onClick={() => onSelectToken(t)}
+                  className={`border p-2.5 text-left cursor-pointer transition-colors ${
+                    isSelected
+                      ? "border-[#00E676] bg-[#161616]"
+                      : "border-[#262626] bg-[#111111] hover:border-[#737373]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs font-bold text-[#F5F5F5] tabular-nums">
+                      {t.tokenId}
+                    </span>
+                    <span
+                      className={`font-mono text-[9px] uppercase px-1 border ${
+                        t.source === "optometrist"
+                          ? "border-[#00E676] text-[#00E676]"
+                          : "border-[#262626] text-[#737373]"
+                      }`}
+                    >
+                      {t.source === "optometrist" ? "OPTO RX" : "WALK-IN"}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[10px] text-[#737373] truncate mt-1">
+                    {t.customerName}
+                  </div>
+                  <div className="font-mono text-[10px] text-[#F5F5F5] tabular-nums mt-0.5">
+                    L {t.rx.left.sph} / R {t.rx.right.sph}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Active Token Lens Upgrade Cue */}
+        {activeToken ? (
+          <div className="border border-[#FFB300] bg-[#111111] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[#FFB300]">
+            LENS CUE [{activeToken.tokenId}]: {getLensUpgradeCue(activeToken)}
+          </div>
+        ) : (
+          <div className="border border-[#262626] bg-[#111111] px-4 py-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[#737373]">
+            SELECT A CUSTOMER TOKEN ABOVE TO COMPUTE RX-SAFE FRAME MATCHES
+          </div>
+        )}
+
+        {/* Shelf Locator & Compatibility Cards */}
+        <div className="grid grid-cols-2 gap-3">
+          {STORE_FRAME_CATALOG.map((frame) => {
+            const compat = activeToken
+              ? evaluateRxCompatibility(activeToken, frame)
+              : { compatible: true, note: "SELECT TOKEN TO VERIFY RX FIT" };
+            const isPicked = selectedFrameId === frame.frameId;
+
+            return (
+              <button
+                key={frame.frameId}
+                type="button"
+                onClick={() => setSelectedFrameId(frame.frameId)}
+                className={`border p-3.5 text-left cursor-pointer transition-colors ${
+                  isPicked
+                    ? "border-[#00E676] bg-[#161616]"
+                    : "border-[#262626] bg-[#111111] hover:border-[#737373]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-bold text-[#00E676] tracking-[0.12em]">
+                    {frame.rackLocation}
+                  </span>
+                  <span className="font-mono text-[10px] text-[#737373] tabular-nums">
+                    ₹{frame.priceInr}
+                  </span>
+                </div>
+
+                <div className="font-sans text-sm font-bold text-[#F5F5F5] mt-1">
+                  {frame.brand} — {frame.model}
+                </div>
+                <div className="font-mono text-[10px] uppercase text-[#737373]">
+                  {frame.frameType} • {frame.color}
+                </div>
+
+                <div
+                  className={`mt-2.5 pt-2 border-t border-[#262626] font-mono text-[10px] uppercase tracking-[0.08em] ${
+                    compat.compatible ? "text-[#00E676]" : "text-[#FF3B30]"
+                  }`}
+                >
+                  {compat.note}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Bottom Lock Frame Dock */}
+      <div className="h-14 border-t border-[#262626] bg-[#111111] px-5 flex items-center justify-between">
+        <span className="font-mono text-[11px] uppercase tracking-[0.15em] text-[#737373] truncate">
+          SELECTED: {selectedFrame.rackLocation} // {selectedFrame.model}
+        </span>
+        <button
+          type="button"
+          disabled={!activeToken}
+          onClick={() => {
+            if (activeToken) onLockFrameToOrder(activeToken, selectedFrame);
+          }}
+          className="flex items-center gap-2 px-5 py-2 bg-[#00E676] text-[#0A0A0A] disabled:opacity-30 font-mono text-xs font-bold uppercase tracking-[0.15em] cursor-pointer hover:bg-[#00C864] transition-colors"
+        >
+          <CheckSquare className="w-3.5 h-3.5" />
+          <span>LOCK FRAME TO ORDER</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function buildOrderFromStylistLock(
+  token: CustomerToken,
+  frame: StoreFrameItem
+): OrderPayload {
+  const orderId = token.tokenId.replace("TKN", "LK");
+  const numPart = orderId.replace(/\D/g, "") || "201";
+  return {
+    orderId,
+    brand: frame.brand,
+    model: frame.model,
+    frameType: frame.frameType,
+    material: frame.frameType,
+    color: frame.color,
+    trayBin: frame.rackLocation,
+    slaTargetSec: 90,
+    priority: "STANDARD",
+    preferredMode: "store",
+    rxType: token.lensType,
+    expectedBarcodes: {
+      leftLens: `LNS-L-${numPart}`,
+      rightLens: `LNS-R-${numPart}`,
+      awb: `AWB-BD-${numPart}`,
+    },
+    dispatchBin: {
+      code: "BIN C4",
+      carrier: "STANDARD COURIER",
+    },
+    customerPhoneLast4: numPart.slice(-4).padStart(4, "0"),
+    rx: token.rx,
+  };
+}
