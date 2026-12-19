@@ -27,6 +27,7 @@ export function StylistMatchPanel({
   const [selectedFrameId, setSelectedFrameId] = useState<string>(
     STORE_FRAME_CATALOG[0].frameId
   );
+  const [goldBogoApplied, setGoldBogoApplied] = useState<boolean>(true);
 
   useEffect(() => {
     if (!activeToken && tokens.length > 0) {
@@ -193,6 +194,45 @@ export function StylistMatchPanel({
           })}
         </div>
       </div>
+
+      {/* Gold / BOGO & Itemized Lens Bundle Strip */}
+      {activeToken && stockResolution && (
+        <div className="border-t border-[#1F1F1F] bg-[#0D0D0D] px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.1em] shrink-0">
+          <div className="flex flex-wrap items-center gap-2 text-[#A1A1AA]">
+            <button
+              type="button"
+              onClick={() => setGoldBogoApplied((v) => !v)}
+              className={`px-2 py-0.5 border font-bold cursor-pointer ${
+                goldBogoApplied
+                  ? "border-[#FFB300] bg-[#FFB300] text-[#0A0A0A]"
+                  : "border-[#262626] text-[#737373]"
+              }`}
+            >
+              {goldBogoApplied ? "GOLD BOGO: ON" : "GOLD BOGO: OFF"}
+            </button>
+            <span className="tabular-nums">
+              FRAME ₹{stockResolution.pricingQuote.frameInr} + LENS ₹
+              {stockResolution.pricingQuote.lensInr}
+              {goldBogoApplied
+                ? ` + GOLD ₹${stockResolution.pricingQuote.goldMembershipInr}`
+                : ""}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 tabular-nums">
+            {goldBogoApplied && (
+              <span className="text-[#00E676]">
+                2ND PAIR FREE (SAVE ₹{stockResolution.pricingQuote.bogoSavingsInr})
+              </span>
+            )}
+            <span className="text-[#F5F5F5] font-bold">
+              TOTAL ₹
+              {goldBogoApplied
+                ? stockResolution.pricingQuote.totalWithGoldInr
+                : stockResolution.pricingQuote.totalStandardInr}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Lock Frame Dock */}
       <div className="h-[72px] shrink-0 border-t border-[#1F1F1F] bg-[#111111] px-5 flex items-center justify-between gap-3">

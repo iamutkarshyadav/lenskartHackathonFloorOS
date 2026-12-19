@@ -78,6 +78,14 @@ export interface StoreStockResolution {
   recommendedSubstitute: StoreFrameItem | null;
   nextStepInstruction: string;
   lensRecommendation: string;
+  pricingQuote: {
+    frameInr: number;
+    lensInr: number;
+    goldMembershipInr: number;
+    bogoSavingsInr: number;
+    totalWithGoldInr: number;
+    totalStandardInr: number;
+  };
 }
 
 /**
@@ -123,6 +131,18 @@ export function resolveStoreNextStep(
     nextStepInstruction = `RX INCOMPATIBLE — SWITCH TO ${recommendedSubstitute.model.toUpperCase()} AT ${recommendedSubstitute.rackLocation}`;
   }
 
+  const lensInr =
+    token.lensType === "PROGRESSIVE"
+      ? 5490
+      : maxSph >= 4.0
+      ? 3500
+      : 1500;
+  const goldMembershipInr = 700;
+  const frameInr = requestedFrame.priceInr;
+  const totalStandardInr = frameInr + lensInr;
+  const bogoSavingsInr = frameInr;
+  const totalWithGoldInr = totalStandardInr + goldMembershipInr;
+
   return {
     requestedFrame,
     isAvailable,
@@ -130,6 +150,14 @@ export function resolveStoreNextStep(
     recommendedSubstitute,
     nextStepInstruction,
     lensRecommendation,
+    pricingQuote: {
+      frameInr,
+      lensInr,
+      goldMembershipInr,
+      bogoSavingsInr,
+      totalWithGoldInr,
+      totalStandardInr,
+    },
   };
 }
 
